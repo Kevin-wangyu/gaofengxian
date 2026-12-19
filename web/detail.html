@@ -1,0 +1,1229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投研可视化系统 · 个股详情</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+<script src="/theme.js"></script>
+<script src="/settings.js"></script>
+<script src="/vendor/lightweight-charts.min.js"></script>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:'Segoe UI','Microsoft YaHei',sans-serif; height:100vh; overflow:hidden; transition:background .25s,color .25s; }
+  header { height:52px; display:flex; align-items:center; gap:18px; padding:0 18px; border-bottom:1px solid var(--line); background:var(--header-bg); }
+  header a { color:var(--cyan); text-decoration:none; font-size:13px; }
+  header h1 { font-size:16px; margin:0; font-weight:500; letter-spacing:1px; }
+  .anchor-pill { background:var(--pill-bg); color:var(--cyan); padding:3px 10px; border-radius:12px; font-size:12px;
+                 display:inline-flex; align-items:center; gap:10px; }
+  .anchor-pill input[type=date] { background:transparent; color:var(--cyan); border:0; outline:0; font-size:12px;
+                 cursor:pointer; padding:2px 0; font-family:inherit; }
+  .anchor-pill input[type=date]::-webkit-calendar-picker-indicator { cursor:pointer; filter:var(--date-icon-filter,none); }
+  .ml-chip { color:#ffd54f; font-size:11px; white-space:nowrap; }
+  .ml-temp { color:#ff9e64; font-size:11px; white-space:nowrap; }
+  .ml-chip:empty, .ml-temp:empty { display:none; }
+  .controls { margin-left:auto; display:flex; gap:12px; font-size:12px; align-items:center; }
+  select { background:var(--select-bg); color:var(--txt); border:1px solid var(--line); padding:4px 8px; border-radius:4px; }
+  #compare-toggle { background:var(--pill-bg); color:var(--cyan); border:1px solid var(--cyan); border-radius:4px;
+                    padding:5px 10px; cursor:pointer; font-size:12px; }
+  #compare-toggle.on { background:var(--accent); color:var(--bg); font-weight:600; }
+  details.ma-set { position:relative; }
+  details.ma-set > summary { cursor:pointer; color:var(--cyan); list-style:none; padding:4px 8px; border:1px solid var(--line); border-radius:4px; background:var(--select-bg); }
+  details.ma-set > summary::-webkit-details-marker { display:none; }
+  .ma-pop { position:absolute; right:0; top:30px; z-index:30; background:var(--ma-pop-bg); border:1px solid var(--line); border-radius:6px; padding:10px 12px; min-width:210px; box-shadow:0 8px 30px #000a; }
+  .ma-pop h4 { margin:0 0 6px; font-size:11px; color:var(--dim); font-weight:500; }
+  .ma-pop label { display:inline-flex; align-items:center; gap:4px; margin:3px 8px 3px 0; font-size:12px; }
+  #layout { display:flex; height:calc(100vh - 52px); }
+  .panel { flex:1 1 0; min-width:0; display:flex; border-right:1px solid var(--line); }
+  .pool { width:250px; min-width:250px; border-right:1px solid var(--line); background:var(--pool-bg); display:flex; flex-direction:column; transition:width .16s ease,min-width .16s ease; }
+  .pool.collapsed { width:158px; min-width:158px; }
+  .pool-head { display:flex; flex-direction:column; align-items:stretch; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); min-height:44px; flex:none; }
+  .pool h2 { font-size:12px; font-weight:500; margin:0; padding:0; color:var(--cyan); flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pool-mode { width:100%; font-size:11px; padding:2px 3px; background:var(--select-bg); color:var(--txt); border:1px solid var(--line); border-radius:4px; flex:none; }
+  .pool-current { display:none; padding:12px 10px; font-size:13px; color:var(--txt); line-height:1.5; word-break:break-all; }
+  .pool.collapsed .pool-current { display:block; }
+  .pool.collapsed .pool-list { display:none; }
+  /* 股池可滚动：flex 占满剩余高度并允许纵向滚动，股票多时能向下翻 */
+  .pool-list { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  /* 半透明滚动条：仅视觉，不改数据/交互 */
+  .pool-list::-webkit-scrollbar { width:8px; }
+  .pool-list::-webkit-scrollbar-track { background:transparent; }
+  .pool-list::-webkit-scrollbar-thumb { background:rgba(120,140,170,.35); border-radius:4px; }
+  .pool-list::-webkit-scrollbar-thumb:hover { background:rgba(120,140,170,.6); }
+  .item { padding:9px 14px; cursor:pointer; border-bottom:1px solid var(--line); font-size:13px; display:flex; justify-content:space-between; }
+  .item:hover { background:color-mix(in srgb,var(--accent) 16%,transparent); }
+  .item.active { background:var(--pill-bg); border-left:3px solid var(--cyan); padding-left:11px; }
+  .item .code { color:var(--dim); font-family:Consolas,monospace; }
+  .pool-title-sub { font-size:10px; color:var(--dim); font-weight:400; }
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; position:relative; }
+  .info { height:30px; font-size:12px; color:var(--dim); padding:6px 16px 0; border-bottom:1px solid var(--line); }
+  .chart-wrap { flex:1 1 auto; min-height:0; display:flex; position:relative; }
+  .chart-stack { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
+  .kline { flex:1 1 auto; min-height:0; min-width:0; position:relative; }
+  /* 需求3：取消右侧独立栏，改成"右列"上下两段——筹码图与 kline 等高、涨停基因与双副图等高 */
+  .right-col { width:230px; min-width:180px; max-width:420px; position:relative; display:flex; flex-direction:column; border-left:1px solid var(--line); background:var(--right-bg); }
+  /* 筹码框拖动伸缩把手：贴左边缘，拖动改宽度，保持三处左对齐 */
+  .chip-resize { position:absolute; left:-4px; top:0; bottom:0; width:8px; cursor:col-resize; z-index:20; }
+  .chip-resize:hover, .chip-resize.dragging { background:color-mix(in srgb,var(--accent) 45%,transparent); }
+  .chip-col { flex:1 1 auto; min-height:0; position:relative; border-bottom:1px solid var(--line); }
+  .chip-canvas { position:absolute; left:0; top:0; height:100%; width:100%; pointer-events:none; z-index:6; }
+  /* 左内边距与筹码画布标题/分布条起点统一为 6px，保证三处左边缘一致 */
+  .limitup-box { height:221px; min-height:221px; overflow:auto; padding:8px 6px; background:var(--limitup-bg); }
+  .limitup-box h3 { margin:0 0 6px; font-size:12px; color:var(--cyan); }
+  .limitup-box .kv { display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:3px 0; font-size:11px; }
+  .turn { height:110px; border-top:1px solid var(--line); }
+  .rank { height:110px; border-top:1px solid var(--line); }
+  .readout { position:absolute; left:12px; top:36px; z-index:10; background:var(--readout-bg); border:1px solid var(--line); border-radius:5px;
+             padding:8px 10px; font-size:11px; line-height:1.6; color:var(--txt); pointer-events:none; min-width:170px; }
+  .readout b { color:var(--txt); }
+  .rd-z2 { color:#ff5b52; } .rd-z1 { color:#d08a4a; }
+  .empty { color:var(--dim); padding:20px; font-size:13px; }
+  /* 龙虎榜：带圈"龙"字徽标 + 悬浮信息框（紧贴当日 readout 右侧） */
+  .lhb-badge { display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px;
+    border-radius:50%; border:1px solid #ffd54f; color:#ffd54f; font-size:10px; line-height:1;
+    margin-left:5px; vertical-align:middle; font-weight:700; }
+  /* 总龙头标注：股票池简称后、龙虎榜圈龙之后；K线红色龙由 series marker 绘制 */
+  .ml-badge { display:inline-block; margin-left:5px; padding:0 4px; border:1px solid #ff5b52;
+    border-radius:4px; color:#ff5b52; font-size:9px; line-height:14px; vertical-align:middle; font-weight:600; }
+  /* 置顶总龙是否属于 max20>50% 池：属=绿 / 不属=红，紧跟“总龙”之后 */
+  .belong-badge { display:inline-block; margin-left:4px; font-size:9px; line-height:14px; vertical-align:middle; font-weight:700; }
+  .belong-badge.yes { color:#26a69a; } .belong-badge.no { color:#ff5b52; }
+  /* 龙虎榜信息框：左右两栏容器。框1（汇总/紧凑）在左，框2（对抗图+席位表）在右 */
+  .lhb-box { position:fixed; left:196px; top:36px; z-index:11; display:none;
+    max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow:auto;
+    background:transparent; border:0; border-radius:5px; padding:0;
+    font-size:11px; line-height:1.5; color:var(--txt); pointer-events:none; }
+  .lhb-box.show { display:flex; align-items:flex-start; gap:8px; }
+  .lhb-pane { background:var(--readout-bg); border:1px solid #ffd54f; border-radius:5px;
+    padding:8px 10px; box-shadow:0 4px 20px #0007; }
+  .lhb-pane.hidden { display:none; }
+  .lhb-pane1 { flex:0 0 180px; width:180px; min-width:180px; }
+  .lhb-pane2 { flex:0 0 460px; width:460px; min-width:460px; }
+  .lhb-box h4 { margin:0 0 5px; font-size:11px; color:#ffd54f; }
+  .lhb-box .kv { display:flex; justify-content:space-between; gap:14px; }
+  .lhb-box .reason { color:var(--dim); font-size:10px; margin:5px 0 3px; line-height:1.4; }
+  .lhb-box .seat { font-size:10px; color:var(--dim); margin-top:4px; }
+  /* 汇总表（框1）：项目与数值紧凑贴合，字距收紧 */
+  .lhb-box table.lhb-sum { width:100%; border-collapse:collapse; font-size:10px; table-layout:auto; }
+  .lhb-box table.lhb-sum td { padding:1px 3px; border-bottom:1px solid var(--line); white-space:nowrap; letter-spacing:-.2px; }
+  .lhb-box table.lhb-sum td:first-child { color:var(--dim); padding-right:8px; }
+  .lhb-box table.lhb-sum td:last-child { text-align:right; font-weight:600; }
+  /* 席位表（框2）：5 列固定宽度比例，席位名在列内截断，绝不压到游资列 */
+  .lhb-box table.lhb-tbl { width:100%; border-collapse:collapse; font-size:10px; table-layout:fixed; }
+  .lhb-box table.lhb-tbl col.c-seat { width:44%; }
+  .lhb-box table.lhb-tbl col.c-yz { width:16%; }
+  .lhb-box table.lhb-tbl col.c-num { width:13.33%; }
+  .lhb-box table.lhb-tbl th, .lhb-box table.lhb-tbl td { padding:2px 4px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; overflow:hidden; }
+  .lhb-box table.lhb-tbl th { color:var(--dim); font-weight:600; }
+  .lhb-box table.lhb-tbl th:first-child, .lhb-box table.lhb-tbl td:first-child { text-align:left; }
+  /* 游资列：紧随席位之后，左对齐、暖金色突出；无游资时为空字符串，不显示占位符 */
+  .lhb-box table.lhb-tbl th:nth-child(2), .lhb-box table.lhb-tbl td.yz-cell { text-align:left; }
+  .lhb-box table.lhb-tbl td.yz-cell { color:#ffb74d; font-weight:600; }
+  .lhb-box table.lhb-tbl .nm { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+  .lhb-box table.lhb-tbl tr.buy-row td { color:#ff6b6b; }
+  .lhb-box table.lhb-tbl tr.sell-row td { color:#26a69a; }
+  .lhb-box table.lhb-tbl td.cat-buy { color:#ff6b6b; } .lhb-box table.lhb-tbl td.cat-sell { color:#26a69a; }
+  /* 席位金额柱底纹：买额浅红 / 卖额浅绿，按同一列最大值归一化（--barw），文字照常在上层 */
+  .lhb-box table.lhb-tbl td.bar-buy { background:linear-gradient(to left, rgba(255,82,82,.28) var(--barw,0%), transparent var(--barw,0%)); }
+  .lhb-box table.lhb-tbl td.bar-sell { background:linear-gradient(to left, rgba(38,166,154,.28) var(--barw,0%), transparent var(--barw,0%)); }
+  /* 对抗 battle 红绿图：红=买方，绿=卖方，宽度按买卖额强度，数值与汇总表一致 */
+  .lhb-box .lhb-battle { margin-top:6px; }
+  .lhb-box .battle-title { font-size:10px; color:var(--dim); margin-bottom:3px; }
+  .lhb-box .battle-bar { display:flex; width:100%; height:13px; border-radius:3px; overflow:hidden; border:1px solid var(--line); }
+  .lhb-box .battle-buy { background:linear-gradient(90deg,#b71c1c,#ff5252); }
+  .lhb-box .battle-sell { background:linear-gradient(90deg,#26a69a,#00796b); }
+  .lhb-box .battle-legend { display:flex; justify-content:space-between; font-size:10px; margin-top:3px; }
+  .lhb-box .battle-legend .buytxt { color:#ff6b6b; } .lhb-box .battle-legend .selltxt { color:#26a69a; }
+  .lhb-box .battle-net { font-size:10px; margin-top:2px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/analysis">← 返回高收益分析</a>
+  <h1>个股详情 · <span id="dt-title"></span></h1>
+  <span class="anchor-pill" id="anchor-pill"><input type="date" id="dt-picker" title="选择日期直达当日详情"><span class="ml-chip" id="ml-emotion"></span><span class="ml-temp" id="ml-temperature"></span></span>
+  <div class="controls">
+    <button id="compare-toggle" title="开启/关闭两股对比">两股对比</button>
+    <label>K线 <select id="period"><option value="day">日线</option><option value="week">周线</option><option value="month">月线</option></select></label>
+    <label>复权 <select id="adj"><option value="backward">后复权</option><option value="forward">前复权</option></select></label>
+    <details class="ma-set"><summary id="ma-summary">均线设置</summary><div class="ma-pop" id="ma-pop"></div></details>
+  </div>
+</header>
+<div id="layout">
+  <section class="panel" id="panel-left">
+    <aside class="pool" id="pool">
+      <div class="pool-head">
+        <h2 class="pool-title" id="pool-title">当日股票池</h2>
+        <select class="pool-mode" id="pool-mode" title="股池展示方式">
+          <option value="both">简称 + 代码</option>
+          <option value="name">仅简称</option>
+          <option value="code">仅代码</option>
+          <option value="collapsed">完全收起</option>
+        </select>
+      </div>
+      <div class="pool-current" id="pool-current"></div>
+      <div class="pool-list" id="pool-list"><div class="empty">加载中…</div></div>
+    </aside>
+    <main class="main" id="main">
+      <div class="info" id="info">选择左侧股票查看 K 线</div>
+      <div class="readout" id="readout"></div>
+      <div class="lhb-box" id="lhb-box"></div>
+      <div class="chart-wrap" id="chart-wrap">
+        <div class="chart-stack" id="chart-stack">
+          <div class="kline" id="kline"></div>
+          <div class="turn" id="turn"></div>
+          <div class="rank" id="rank"></div>
+        </div>
+        <div class="right-col" id="right-col">
+          <div class="chip-resize" id="chip-resize" title="拖动调整筹码区宽度"></div>
+          <div class="chip-col" id="chip-col"><canvas class="chip-canvas" id="chip-canvas"></canvas></div>
+          <div class="limitup-box" id="side-content"><div class="empty" style="padding:10px;font-size:11px">涨停基因 · 移动鼠标查看</div></div>
+        </div>
+      </div>
+    </main>
+  </section>
+  <section class="panel" id="panel-right" style="display:none"></section>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+let D = params.get('dt') || '';
+// 单股查询态：首页搜索进入，股池仅含当前股票，不加载 D 日命中池、不显示两股对比。
+const singleMode = params.get('single') === '1' && !!params.get('symbol');
+const singleSymbol = params.get('symbol') || '';
+let singlePool = [];
+// 页面任何渲染前的干净面板模板：两股对比右栏据此克隆，避免复制左栏已生成的图表 canvas DOM
+const PANEL_TEMPLATE = document.getElementById('panel-left').innerHTML;
+// zone2=亮 zone1=中亮 zone0=暗
+const POOL_MODES = ['both','name','code','collapsed'];
+// 仅简称/仅代码/完全收起时按实际文本宽度定宽：列表文本或收起态当前股文本，留 38px 给 padding/边框/滚动余量。
+function measurePoolWidth(mode,panel){
+  if (mode==='both') return 250;
+  // 完全收起沿用上一档明细粒度（简称/代码），让股池也真正收窄
+  const eff = (mode==='collapsed') ? (panel.lastDetailMode==='code'?'code':'name') : mode;
+  const ctx=document.createElement('canvas').getContext('2d');
+  ctx.font = eff==='code' ? '13px Consolas,monospace' : "13px 'Segoe UI','Microsoft YaHei',sans-serif";
+  let max = eff==='code' ? 68 : 52;
+  const list=panel.root.querySelector('.pool-list');
+  if (list) list.querySelectorAll('.item').forEach(item=>{
+    const sp = eff==='code' ? item.querySelector('.code') : item.querySelector('span:not(.code)');
+    if (!sp) return;
+    const w=ctx.measureText(sp.textContent.trim()).width;
+    if (w>max) max=w;
+  });
+  if (eff==='name' && panel.current && panel.current.name){
+    max=Math.max(max, ctx.measureText(panel.current.name).width);
+  }
+  if (eff==='code' && panel.current && panel.current.symbol){
+    ctx.font='13px Consolas,monospace';
+    max=Math.max(max, ctx.measureText(panel.current.symbol).width);
+  }
+  return Math.max(eff==='code'?92:84, Math.min(210, Math.ceil(max)+42));
+}
+// 三层次配色：亮(zone2)=实色，中亮(zone1)=半透明，暗(zone0)=低透明度。
+// 亮/暗主题统一用 alpha 表达层次，不再写死深色 hex，避免亮模式(#ffffff)下暗区发黑。
+const ZONE_RGB = { up:'255,31,45', down:'0,255,157' };   // K线 涨/跌 鲜色
+const VOL_RGB  = { up:'255,74,87', down:'77,255,184' };  // 成交量 涨/跌 鲜色
+const ZONE_ALPHA = { 2:1, 1:0.55, 0:0.32 };
+function zoneColors(zone, isVol){
+  const rgb = isVol ? VOL_RGB : ZONE_RGB;
+  const a = ZONE_ALPHA[zone] != null ? ZONE_ALPHA[zone] : ZONE_ALPHA[0];
+  return { up:`rgba(${rgb.up},${a})`, down:`rgba(${rgb.down},${a})` };
+}
+const MA_N = [5,10,20,30,60,120,250];
+const MA_COLOR = {5:'#fff3a0',10:'#f5c542',20:'#ff9e64',30:'#e879f9',60:'#60a5fa',120:'#34d399',250:'#f472b6'};
+const MA_DEFAULT = {day:[5,10,20,60,120,250], week:[5,10,20,30,60], month:[5,10,20,30]};
+const MA_KEY = 'gfx_ma_cfg_v1';
+function loadMaCfg(){
+  let cfg = null;
+  try { cfg = JSON.parse(localStorage.getItem(MA_KEY) || 'null'); } catch(e){}
+  if (!cfg || typeof cfg !== 'object') cfg = {};
+  ['day','week','month'].forEach(p => {
+    if (!Array.isArray(cfg[p])) cfg[p] = MA_DEFAULT[p].slice();
+    else cfg[p] = cfg[p].filter(n=>MA_N.includes(n));
+  });
+  return cfg;
+}
+function saveMaCfg(cfg){ localStorage.setItem(MA_KEY, JSON.stringify(cfg)); }
+let maCfg = loadMaCfg();
+let panels = [];
+let leftPanel = null, rightPanel = null;
+let shapeMeta = null;
+// 跨栏视窗联动守卫：防止 A→B→A 循环（日期映射联动）
+let viewSync = { on:false, until:0 };
+let hoverSync = { on:false };
+// 龙虎榜显示开关：由全局设置控制（持久化），默认开
+let showLhb = (window.GSettings && GSettings.getShowLhb) ? GSettings.getShowLhb() : true;
+// 三个信息框独立显隐开关（设置页④控制，默认全开）。
+let showReadout = (window.GSettings && GSettings.getShowReadout) ? GSettings.getShowReadout() : true;
+let showLhb1 = (window.GSettings && GSettings.getShowLhb1) ? GSettings.getShowLhb1() : true;
+let showLhb2 = (window.GSettings && GSettings.getShowLhb2) ? GSettings.getShowLhb2() : true;
+// 当日总龙头/情绪数据（按 D 日精确匹配；无数据时为 null），由 /api/mainline/day 载入。
+// 总龙头的 code 源数据恒为 null，置顶靠 leader_symbol（后端按名称解析）。
+let mainlineDay = null;
+let leaderSymbol = null;
+// 载入当日总龙头/情绪：无数据时置空并隐藏徽标，不影响原页面
+async function loadMainlineDay(){
+  try {
+    const d = await fetch('/api/mainline/day?dt=' + encodeURIComponent(D || '')).then(r=>r.json());
+    mainlineDay = (d && d.hit) ? d : null;
+    leaderSymbol = mainlineDay ? (mainlineDay.leader_symbol || null) : null;
+  } catch(e) { mainlineDay = null; leaderSymbol = null; }
+  const em = document.getElementById('ml-emotion'), tp = document.getElementById('ml-temperature');
+  if (em) em.textContent = mainlineDay ? (mainlineDay.emotion || '') : '';
+  if (tp) tp.textContent = (mainlineDay && mainlineDay.temperature != null) ? ('温度 ' + mainlineDay.temperature) : '';
+}
+
+// 图表配色从全局主题变量读取，主题切换时由 applyTheme 实时更新
+function chartThemeColors(){
+  const cs=getComputedStyle(document.documentElement), g=n=>cs.getPropertyValue(n).trim();
+  return {
+    chartBg:g('--chart-bg')||'#0b0e14', chartGrid:g('--chart-grid')||'#182231',
+    chartBorder:g('--chart-border')||'#222b3a', chartCross:g('--chart-cross')||'#3a5a7a',
+    chartCrossLabel:g('--chart-cross-label')||'#1e3a5f', dim:g('--dim')||'#718096',
+    accent:g('--accent')||'#26c6da', panel:g('--panel')||'#111722',
+    chipBg:g('--right-bg')||'#070e19', chipTitle:g('--accent')||'#26c6da', chipTxt:g('--txt')||'#d9e2ec',
+    chipGrid:g('--chart-grid')||'rgba(38,120,190,0.20)'
+  };
+}
+const chartOpts = (container, height) => {
+  const c=chartThemeColors();
+  return LightweightCharts.createChart(container, {
+    width: Math.max(1, container.clientWidth), height: height || container.clientHeight,
+    layout: { background: { type: LightweightCharts.ColorType.Solid, color:c.chartBg }, textColor:c.dim, fontSize:11 },
+    grid: { vertLines:{color:c.chartGrid}, horzLines:{color:c.chartGrid} },
+    rightPriceScale: { borderColor:c.chartBorder, scaleMargins:{top:0.08,bottom:0.08} },
+    timeScale: { borderColor:c.chartBorder, timeVisible:false, rightOffset:6, barSpacing:6 },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal,
+      vertLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed, width:1},
+      horzLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed, width:1} },
+    handleScroll: true, handleScale: true,
+  });
+};
+
+const f = v => (v == null || !isFinite(v)) ? '-' : Number(v).toFixed(2);
+const normTime = t => typeof t === 'string' ? t : `${t.year}-${String(t.month).padStart(2,'0')}-${String(t.day).padStart(2,'0')}`;
+const localDate = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const rankVal = b => (b && b.rank_n && b.rank_total) ? +(100*(1-(b.rank_n-1)/b.rank_total)).toFixed(2) : 0;
+
+/* ---------- 通达信筹码分布 ---------- */
+function computeChips(bars, sec){
+  const N = 200;
+  if (!bars || !bars.length) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const b of bars){ if (b.low < lo) lo = b.low; if (b.high > hi) hi = b.high; }
+  if (!isFinite(lo) || !isFinite(hi) || hi <= lo) hi = lo + 1;
+  const prices = new Float32Array(N), binW = (hi - lo) / N;
+  for (let j=0;j<N;j++) prices[j] = lo + binW*(j+0.5);
+  const secMap = new Map(sec.map(s => [s.time, s]));
+  const snaps = [], metas = [];
+  let chips = new Float32Array(N);
+  for (let i=0;i<bars.length;i++){
+    const b = bars[i], s = secMap.get(b.time) || {};
+    let turn = (s.fhsl != null && isFinite(s.fhsl)) ? s.fhsl/100 : 0;
+    turn = Math.max(0, Math.min(0.95, turn));
+    const keep = 1 - turn;
+    let sum = 0;
+    for (let j=0;j<N;j++) chips[j] *= keep;
+    const avg = (b.high + b.low + b.close)/3;
+    const w = new Float32Array(N);
+    for (let j=0;j<N;j++){
+      const p = prices[j];
+      if (p < b.low || p > b.high) continue;
+      let v = (p <= avg) ? (p - b.low)/((avg - b.low)||1) : (b.high - p)/((b.high - avg)||1);
+      if (v > 0){ w[j] = v; sum += v; }
+    }
+    if (sum > 0){ for (let j=0;j<N;j++) chips[j] += turn * w[j]/sum; }
+    const snap = chips.slice();
+    let total = 0, profit = 0;
+    for (let j=0;j<N;j++){ total += snap[j]; if (prices[j] <= b.close) profit += snap[j]; }
+    let acc = 0, p50 = prices[0];
+    for (let j=0;j<N;j++){ acc += snap[j]; if (total > 0 && acc/total >= 0.5){ p50 = prices[j]; break; } }
+    const quantile = q => { let a=0; for (let j=0;j<N;j++){ a+=snap[j]; if (total>0 && a/total>=q) return prices[j]; } return prices[N-1]; };
+    const q70lo=quantile(0.15), q70hi=quantile(0.85), q90lo=quantile(0.05), q90hi=quantile(0.95);
+    const c70=(q70hi-q70lo)/((q70hi+q70lo)||1)*100, c90=(q90hi-q90lo)/((q90hi+q90lo)||1)*100;
+    snaps.push(snap);
+    metas.push({ profit: total>0 ? profit/total : 0, close: b.close, p50, total, c70, c90, q70lo, q70hi, q90lo, q90hi });
+  }
+  return { prices, snaps, metas, lo, hi };
+}
+
+class Panel {
+  constructor(suffix, root, mode){
+    this.sfx = suffix;
+    this.root = root;
+    this.mode = mode; // 'pool' | 'similar'
+    this.q = id => this.root.querySelector('#' + id + this.sfx);
+    this.chart=null; this.candle=null; this.vols=null; this.maSeries={};
+    this.chartTurn=null; this.turnSeries=null; this.ma5TurnSeries=null;
+    this.chartRank=null; this.rankSeries=null;
+    this.current=null; this.pool=[]; this.timeToIdx=new Map(); this.lastHoverTime=null;
+    this.chipData=null; this.limitupCache=new Map(); this.loadSeq=0;
+    this.hoverTimer=null; this.hoverPendingT=null; this.limitupSeq=0;
+    this.crosshairGuard=false; this.activateGuard=false; this.syncing={on:false};
+    this.similarSymbol = null;
+    // 需求2：两股对比右栏（similar 模式）默认仅展示简称；左栏维持简称+代码
+    const _customPool = !!(window.GSettings && GSettings.hasCustomPoolMode && GSettings.hasCustomPoolMode());
+    const _defMode = (window.GSettings && GSettings.getPoolMode) ? GSettings.getPoolMode() : 'both';
+    // 对比右栏：无全局自定义时默认仅简称；有自定义时尊重用户默认选项
+    this.poolMode=(mode==='similar' && !_customPool)?'name':_defMode;
+    this.lastDetailMode=(this.poolMode==='code')?'code':'name';
+    this.lhbDayCodes=new Set();  // D 日上榜股票（6 位代码）→ 股票池标注
+    this.lhbDays=new Set();      // 当前股票全部上榜日期 → K 线标注
+    this.lhbCache=new Map();     // (symbol|dt) → 当日龙虎榜详情
+    this.lhbSeq=0;
+    this.viewEmitter=false; this.pendingRange=null; this._viewTimer=null;
+    this.widthSyncUntil=0;   // resize 期间锁定跨栏广播，避免开对比/收展侧栏污染对栏窗口
+    this.suppressViewEmitUntil=0; // 装载数据期间（setData→程序化窗口）禁止广播默认可视范围
+    this.pointerInside=false; this._hoverPct=null;
+    this.groupTimeToIdx=new Map(); this.groupDates=[];
+    this.initCharts();
+    this.bindEvents();
+  }
+
+  /* ---------- 图表三态同步 ---------- */
+  syncChartWidths(){
+    const stack = this.q('chart-stack');
+    if (!stack || !this.root.isConnected) return;
+    // resize 前记录逻辑范围：图表 applyOptions({width}) 会按固定 barSpacing 重算可视范围，
+    // 必须原样写回，否则拖动/开对比/收展侧栏都会把窗口悄悄压缩。
+    const targets=[[this.chart,this.q('kline')],[this.chartTurn,this.q('turn')],[this.chartRank,this.q('rank')]];
+    const saved=targets.map(([c])=>{ try { return c?c.timeScale().getVisibleLogicalRange():null; } catch(e){ return null; } });
+    this.widthSyncUntil=Date.now()+180;
+    this.syncing.on=true;
+    try {
+      targets.forEach(([c,e],i)=>{
+        if (!c || !e) return;
+        c.applyOptions({width: Math.max(1, e.clientWidth), height: Math.max(1, e.clientHeight)});
+        if (saved[i]) { try { c.timeScale().setVisibleLogicalRange(saved[i]); } catch(err){} }
+      });
+    } finally { this.syncing.on=false; }
+    this.sizeChipCanvas();
+  }
+
+  /* 主题切换：只更新颜色，不动 width/height（避免 applyOptions 重算可视范围）；保留当前窗口 */
+  applyTheme(){
+    const c = chartThemeColors();
+    const opts = {
+      layout: { background:{ type:LightweightCharts.ColorType.Solid, color:c.chartBg }, textColor:c.dim, fontSize:11 },
+      grid: { vertLines:{color:c.chartGrid}, horzLines:{color:c.chartGrid} },
+      rightPriceScale: { borderColor:c.chartBorder },
+      timeScale: { borderColor:c.chartBorder },
+      crosshair: { vertLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel}, horzLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel} }
+    };
+    const charts=[this.chart,this.chartTurn,this.chartRank];
+    const saved=charts.map(ch=>{ try { return ch?ch.timeScale().getVisibleLogicalRange():null; } catch(e){ return null; } });
+    this.widthSyncUntil=Date.now()+180;
+    charts.forEach(ch=>{ if (ch) ch.applyOptions(opts); });
+    // 切主题/亮暗后按当前 alpha 方案重设三档数据色，再原样写回可视窗口
+    this.applyBarColors();
+    charts.forEach((ch,i)=>{
+      if (!ch || !saved[i]) return;
+      try { ch.timeScale().setVisibleLogicalRange(saved[i]); } catch(e){}
+    });
+    const idx = this.lastHoverTime!=null ? this.timeToIdx.get(this.lastHoverTime) : null;
+    this.drawChips(idx==null?null:idx);
+  }
+
+  /* 三档涨跌色统一重设（loadStock 与主题切换共用），颜色由 alpha 表达层次 */
+  applyBarColors(){
+    if (!this.current || !this.current.bars) return;
+    const bars=this.current.bars;
+    const isUp=b=>(b.pct!=null&&isFinite(b.pct))?b.pct>=0:b.close>=b.open;
+    this.candle.setData(bars.map(b=>{
+      const z=zoneColors(b.zone,false), col=isUp(b)?z.up:z.down;
+      return {time:b.time,open:b.open,high:b.high,low:b.low,close:b.close,color:col,borderColor:col,wickColor:col};
+    }));
+    this.vols.setData(bars.map(b=>{
+      const z=zoneColors(b.zone,true);
+      return {time:b.time,value:b.volume,color:isUp(b)?z.up:z.down};
+    }));
+  }
+
+  sizeChipCanvas(){
+    const cv = this.q('chip-canvas');
+
+    if (!cv) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(cv.clientWidth * dpr));
+    const h = Math.max(1, Math.round(cv.clientHeight * dpr));
+    if (cv.width !== w || cv.height !== h){
+      cv.width = w; cv.height = h;
+      cv.getContext('2d').setTransform(dpr,0,0,dpr,0,0);
+    }
+    return cv.getContext('2d');
+  }
+
+  drawChips(idx){
+    const cv = this.q('chip-canvas');
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const W = cv.clientWidth, H = cv.clientHeight;
+    const tc = chartThemeColors();
+    ctx.clearRect(0,0,W,H);
+    ctx.fillStyle = tc.chipBg; ctx.fillRect(0,0,W,H);
+    if (!this.current || !this.chipData){ return; }  // 无当前股票（similar 无相似股）时保持空白，不留旧标题
+    const PAD = 6; // 三处左边缘统一：筹码标题/日期条/分布条/集中度与涨停基因框内容左对齐
+    ctx.fillStyle = tc.chipTitle; ctx.font = '10px Segoe UI, sans-serif';
+    ctx.fillText('筹码分布 · ' + this.current.symbol, PAD, 13);
+    if (!this.chipData || idx == null || !this.chipData.metas[idx]) return;
+    const m = this.chipData.metas[idx], chips = this.chipData.snaps[idx], prices = this.chipData.prices;
+    // 日期条占位 y=30~46；分布条从 y=48 起绘制，避免覆盖日期文字
+    ctx.fillStyle = tc.accent; ctx.fillRect(PAD,30,W-PAD*2,16);
+    ctx.fillStyle = tc.chartBg; ctx.font = 'bold 10px Segoe UI, sans-serif';
+    ctx.fillText('日期 ' + (this.lastHoverTime || ''), PAD+1, 42);
+    ctx.fillStyle = tc.chipTxt; ctx.font = '10px Segoe UI, sans-serif';
+    ctx.fillText('获利 ' + (m.profit*100).toFixed(1) + '%', PAD, 26);
+    let maxChip = 0;
+    for (let j=0;j<chips.length;j++) if (chips[j] > maxChip) maxChip = chips[j];
+    if (maxChip <= 0) return;
+    const trackX = PAD, trackW = W - trackX - PAD;
+    const kh = this.q('kline').clientHeight || H;
+    for (let j=0;j<prices.length;j++){
+      const p = prices[j];
+      const ky = this.candle.priceToCoordinate(p);
+      if (ky == null || !isFinite(ky)) continue;
+      const y = ky / kh * H;
+      if (y < 48 || y > H) continue;
+      ctx.fillStyle = tc.chipGrid||'rgba(38,120,190,0.20)'; ctx.fillRect(trackX, y-2, trackW, 4);
+      const len = (chips[j]/maxChip) * trackW;
+      ctx.fillStyle = (p <= m.close) ? 'rgba(255,66,56,0.88)' : tc.accent;
+      ctx.fillRect(trackX, y-2, len, 4);
+    }
+    const ky50 = this.candle.priceToCoordinate(m.p50);
+    const y50 = (ky50 != null && isFinite(ky50)) ? ky50/kh*H : null;
+    if (y50 != null && y50 >= 0 && y50 <= H){
+      ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 1; ctx.setLineDash([4,3]);
+      ctx.beginPath(); ctx.moveTo(trackX, y50); ctx.lineTo(W-2, y50); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#ffd54f'; ctx.font = '10px Segoe UI, sans-serif';
+      ctx.fillText('50%', W-26, Math.max(12, y50-3));
+    }
+    [[m.q70lo,'#22d3ee'],[m.q70hi,'#22d3ee'],[m.q90lo,'#c084fc'],[m.q90hi,'#c084fc']].forEach(([p,col])=>{
+      const ky = this.candle.priceToCoordinate(p);
+      const y = (ky != null && isFinite(ky)) ? ky/kh*H : null;
+      if (y != null && y>=48 && y<=H){
+        ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash([2,3]);
+        ctx.beginPath(); ctx.moveTo(trackX, y); ctx.lineTo(W-2, y); ctx.stroke(); ctx.setLineDash([]);
+      }
+    });
+    // 筹码集中度直接画在筹码图内
+    const k70 = `70%集中 ${m.c70.toFixed(2)}%`, k90 = `90%集中 ${m.c90.toFixed(2)}%`;
+    ctx.fillStyle = tc.chipBg; ctx.fillRect(0,H-38,W,38);
+    ctx.font = '10px Segoe UI, sans-serif';
+    ctx.fillStyle = tc.accent; ctx.fillText(k70, PAD, H-24);
+    ctx.fillStyle = '#c084fc'; ctx.fillText(k90, PAD, H-9);
+  }
+
+  initCharts(){
+    const kEl = this.q('kline');
+    this.chart = chartOpts(kEl);
+    this.candle = this.chart.addCandlestickSeries({ priceLineVisible:false });
+    this.vols = this.chart.addHistogramSeries({ priceScaleId:'', priceFormat:{type:'volume'}, priceLineVisible:false });
+    this.vols.priceScale().applyOptions({ scaleMargins:{top:0.82,bottom:0} });
+    MA_N.forEach(n => {
+      this.maSeries[n] = this.chart.addLineSeries({ color:MA_COLOR[n], lineWidth:1, priceLineVisible:false, title:'MA'+n, visible:false });
+    });
+    const tEl = this.q('turn');
+    this.chartTurn = chartOpts(tEl);
+    this.turnSeries = this.chartTurn.addHistogramSeries({ color:'#1e6f8f', priceLineVisible:false, title:'自由换手率%' });
+    this.ma5TurnSeries = this.chartTurn.addLineSeries({ color:'#f5c542', lineWidth:1, priceLineVisible:false, title:'5日均' });
+    const rEl = this.q('rank');
+    this.chartRank = chartOpts(rEl);
+    this.rankSeries = this.chartRank.addHistogramSeries({ color:'#395a7a', priceLineVisible:false, title:'排名分位' });
+
+    // 第六轮修复：观察 chart-stack（宽度随侧栏收展/拖拽变化），不再观察宽度恒定的 #main
+    new ResizeObserver(()=>{
+      this.syncChartWidths();
+      if (this.lastHoverTime) this.activateAt(this.lastHoverTime, false, false, null);
+    }).observe(this.q('chart-stack'));
+    this.sizeChipCanvas();
+
+    [kEl,this.q('turn'),this.q('rank')].forEach(el=>{
+      el.addEventListener('pointerenter',()=>{ this.pointerInside=true; this._hoverEl=el; });
+      el.addEventListener('pointerleave',()=>{ this.pointerInside=false; this.onPointerLeave(); });
+    });
+    [this.chart,this.chartTurn,this.chartRank].forEach(c=>c.subscribeCrosshairMove(p=>this.onCrosshair(p,c)));
+    [this.chartTurn,this.chartRank].forEach(c=>c.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+      if (this.syncing.on || viewSync.on || Date.now()<viewSync.until || Date.now()<this.widthSyncUntil) return;
+      this.syncing.on = true;
+      this.chart.timeScale().setVisibleLogicalRange(c.timeScale().getVisibleLogicalRange());
+      this.syncing.on = false;
+    }));
+    this.chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+      if (this.syncing.on || viewSync.on || Date.now()<viewSync.until || Date.now()<this.widthSyncUntil) return;
+      this.syncing.on = true;
+      const range = this.chart.timeScale().getVisibleLogicalRange();
+      [this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range));
+      this.syncing.on = false;
+      // 跨栏：主图缩放/拖动后，把当前可视日期范围广播给另一栏（按日期对齐，逻辑索引不通用）
+      this.emitViewRange();
+    });
+  }
+
+  /* ---------- 跨栏视窗联动（按日期对齐） ---------- */
+  // 返回当前可视区的 [fromDate, toDate]（按 bar.time；周月线的 time 仍是该组最后交易日）
+  currentViewDates(){
+    if (!this.current || !this.current.bars || !this.current.bars.length) return null;
+    const vr=this.chart.timeScale().getVisibleLogicalRange();
+    if (!vr) return null;
+    const bars=this.current.bars, n=bars.length;
+    const li=Math.max(0,Math.min(n-1,Math.ceil(vr.from)));
+    const ri=Math.max(0,Math.min(n-1,Math.floor(vr.to)));
+    return { from:bars[li].time, to:bars[ri].time };
+  }
+  // 把日期范围映射到另一栏自己的时间轴，设置其主图+两副图可视 logical range
+  applyHoverAt(t, pct, point, fromChart){
+    if (!this.current || !t) return;
+    const p=this.peer();
+    if (!p || !p.current) return;
+    if (hoverSync.on || p.activateGuard) return;
+    // 页面高度一致：鼠标在哪张图，就用其 y 在对栏对应图的价格轴反算，横线落在同一屏幕高度。
+    const target = (fromChart===this.chartTurn && p.chartTurn) ? p.chartTurn
+                 : (fromChart===this.chartRank && p.chartRank) ? p.chartRank : p.candle;
+    let peerP=null;
+    try { if (point && isFinite(point.y) && target) peerP=target.coordinateToPrice(point.y); } catch(e){}
+    const host = (fromChart===this.chartTurn) ? p.q('turn') : (fromChart===this.chartRank) ? p.q('rank') : p.q('kline');
+    const r=host.getBoundingClientRect();
+    const peerPoint={x:Math.round(r.x+12),y:Math.round(r.y+8)};
+    hoverSync.on=true;
+    try { p.activateAt(t,true,false,peerPoint,peerP,'peer',target); } finally { hoverSync.on=false; }
+  }
+  clearPeerHover(source){
+    const p=this.peer();
+    if (!p || p===source || hoverSync.on) return;
+    hoverSync.on=true;
+    try { p.clearHoverVisuals(); } finally { hoverSync.on=false; }
+  }
+  clearHoverVisuals(){
+    this.cancelHoverTimer();
+    this.q('readout').innerHTML='';
+    this.drawChips(null);
+    [this.chart,this.chartTurn,this.chartRank].forEach(c=>{
+      try { if (c.clearCrosshairPosition) c.clearCrosshairPosition(); else c.clearCrosshair(); } catch(e){}
+    });
+  }
+  onPointerLeave(){
+    this.clearHoverVisuals();
+    this.clearPeerHover(this);
+  }
+  applyViewDates(dates){
+    if (!dates || !this.current || !this.current.bars || !this.current.bars.length) return;
+    const bars=this.current.bars, times=bars.map(b=>b.time);
+    // 找 >=from 的第一个、<=to 的最后一个；两栏交易日不同，用二分近似
+    let li=times.findIndex(t=>t>=dates.from);
+    if (li<0) li=0;
+    let ri=-1;
+    for (let i=times.length-1;i>=0;i--){ if (times[i]<=dates.to){ ri=i; break; } }
+    if (ri<li) ri=Math.min(bars.length-1,li);
+    const range={from:li,to:ri};
+    viewSync.until=Date.now()+150;
+    this.syncing.on=true;
+    try {
+      [this.chart,this.chartTurn,this.chartRank].forEach(c=>{
+        try { c.timeScale().setVisibleLogicalRange(range); } catch(e){}
+      });
+    } finally { this.syncing.on=false; }
+  }
+  peer(){ return this===leftPanel ? rightPanel : (this===rightPanel ? leftPanel : null); }
+  emitViewRange(){
+    if (this.viewEmitter || viewSync.on || Date.now()<viewSync.until || Date.now()<this.widthSyncUntil || Date.now()<this.suppressViewEmitUntil || !this.current) return;
+    const dates=this.currentViewDates();
+    if (!dates) return;
+    const p=this.peer();
+    if (!p || !p.current || p===this) return;
+    viewSync.on=true; viewSync.until=Date.now()+150; this.viewEmitter=true;
+    try { p.applyViewDates(dates); } finally { this.viewEmitter=false; viewSync.on=false; }
+  }
+
+  bindEvents(){
+    const pm=this.q('pool-mode');
+    if (pm) pm.onchange=()=>this.setPoolMode(pm.value);
+    this.bindChipResize();
+  }
+
+  /* 筹码框拖动伸缩：拖动把手改右列宽度，保持三处左对齐与日期可见 */
+  bindChipResize(){
+    const handle=this.q('chip-resize'), col=this.q('right-col');
+    if (!handle || !col || handle.__bound) return;
+    handle.__bound=true;
+    let active=false, startX=0, startW=0;
+    handle.addEventListener('pointerdown', e=>{
+      active=true; startX=e.clientX; startW=col.getBoundingClientRect().width;
+      handle.classList.add('dragging'); e.preventDefault();
+    });
+    window.addEventListener('pointermove', e=>{
+      if (!active) return;
+      const w=Math.max(180, Math.min(420, startW + (startX - e.clientX)));
+      col.style.width=w+'px'; col.style.minWidth=w+'px';
+      requestAnimationFrame(()=>{
+        this.syncChartWidths();
+        // 拖动时也保持日期可见：优先用最后悬停交易日，否则用可视区右边界交易日兜底
+        // （拖动把手会让指针离开 kline 触发 onPointerLeave 清空 lastHoverTime）
+        const t = this.lastHoverTime != null ? this.lastHoverTime : this.rightEdgeTime();
+        const idx = t != null ? this.timeToIdx.get(t) : null;
+        this.drawChips(idx==null?null:idx);
+      });
+    });
+    window.addEventListener('pointerup', ()=>{
+      if (!active) return;
+      active=false; handle.classList.remove('dragging');
+    });
+  }
+
+  rightEdgeTime(){
+    if (!this.current || !this.current.bars.length) return null;
+    const vr = this.chart && this.chart.timeScale().getVisibleLogicalRange();
+    let idx = (vr && isFinite(vr.to)) ? Math.floor(vr.to) : this.current.bars.length-1;
+    idx = Math.max(0, Math.min(idx, this.current.bars.length-1));
+    return this.current.bars[idx].time;
+  }
+
+  renderReadout(t, bar, sec){
+    if (!bar){ this.q('readout').innerHTML=''; return; }
+    const mas = MA_N.filter(n=>(maCfg[document.getElementById('period').value]||[]).includes(n))
+      .map(n=>`MA${n} <b>${f(bar['ma'+n])}</b>`).join('<br>');
+    const zCls = bar.zone===2?'rd-z2':(bar.zone===1?'rd-z1':'');
+    const zTxt = bar.zone===2?' <span class="rd-z2">◆亮</span>':(bar.zone===1?' <span class="rd-z1">◆中亮</span>':'');
+    const rankPct = (sec && sec.rank_n && sec.rank_total) ? (100*(1-(sec.rank_n-1)/sec.rank_total)).toFixed(1) : '-';
+    // 需求2：左上角当日信息显示当日涨跌幅（pct 由后复权收盘价计算）
+    const pct = (bar.pct!=null && isFinite(bar.pct))
+      ? `<br>涨跌 <b style="color:${bar.pct>=0?'#ff6b6b':'#26a69a'}">${bar.pct>=0?'+':''}${Number(bar.pct).toFixed(2)}%</b>` : '';
+    this.q('readout').innerHTML = `<b>${t}</b>${zTxt} 读数` + pct + '<br>' + mas
+      + (sec?`<br>换手 <b>${f(sec.fhsl)}%</b> · 5日均 <b>${f(sec.fhsl_ma5)}%</b>`
+        +`<br>排名 <b>${sec.rank_n ?? '-'}/${sec.rank_total ?? '-'}</b> · 分位 <b>${rankPct}%</b>`:'');
+  }
+
+  scheduleLimitup(t){
+    this.hoverPendingT = t;
+    if (this.hoverTimer) clearTimeout(this.hoverTimer);
+    // 0.2s 防抖：涨停基因 + 龙虎榜悬浮信息同时加载
+    this.hoverTimer = setTimeout(()=>{
+      this.hoverTimer = null;
+      if (this.hoverPendingT === t){ this.renderSide(t); this.renderLhb(t); }
+    }, 200);
+  }
+  cancelHoverTimer(){
+    if (this.hoverTimer){ clearTimeout(this.hoverTimer); this.hoverTimer=null; }
+    this.hoverPendingT=null;
+    const lb=this.q('lhb-box'); if (lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+  }
+
+  async renderSide(t){
+    const el = this.q('side-content');
+    if (!this.current || !t) return;
+    const key = this.current.symbol+'|'+t;
+    const seq = ++this.limitupSeq;
+    el.innerHTML = `<h3>涨停基因 · ${t}</h3><div class="empty" style="padding:8px;font-size:11px">统计中…</div>`;
+    try {
+      if (!this.limitupCache.has(key)){
+        const r = await fetch(`/api/limitup?symbol=${this.current.symbol}&dt=${encodeURIComponent(t)}`);
+        if (!r.ok) throw new Error('HTTP '+r.status);
+        this.limitupCache.set(key, await r.json());
+      }
+      if (seq !== this.limitupSeq) return;
+      const d = this.limitupCache.get(key);
+      const rows = [['近1月',d.m1],['近3月',d.m3],['近6月',d.m6],['近1年',d.y1],['近2年',d.y2],['近3年',d.y3]]
+        .map(([k,v])=>`<div class="kv"><span>${k}</span><b>${v} 次</b></div>`).join('');
+      el.innerHTML = `<h3>涨停基因 · ${t}</h3>${rows}`
+        + `<div style="color:#718096;font-size:10px;margin-top:6px;line-height:1.5">未复权收盘价≥round(前收×1.098,2)−0.01 且成交量&gt;0；主板统一10%；自然日含当日：1/3/6月=30/90/180天，1/2/3年=365/730/1095天。</div>`;
+    } catch(e){
+      if (seq===this.limitupSeq) el.innerHTML = `<h3>涨停基因</h3><div class="empty">加载失败：${e.message}</div>`;
+    }
+  }
+
+  /* ---------- 龙虎榜：当日悬浮信息 / D 日股票池标注 / K 线标注 ---------- */
+  async loadLhbDay(){
+    try {
+      const d=await fetch(`/api/lhb/day?dt=${encodeURIComponent(D)}`).then(r=>r.json());
+      this.lhbDayCodes=new Set((d.codes||[]).map(c=>String(c).slice(0,6)));
+    } catch(e){ this.lhbDayCodes=new Set(); }
+  }
+  async renderLhb(t){
+    const box=this.q('lhb-box');
+    if (!box) return;
+    if (!showLhb || !this.current || !t){ box.classList.remove('show'); box.innerHTML=''; return; }
+    const sym=this.current.symbol, key=sym+'|'+t, seq=++this.lhbSeq;
+    // 金额格式化：统一标注实际展示单位（元 / 万元 / 亿元），绝不输出无单位裸数值
+    const money=n=>{ if(n==null||!isFinite(Number(n))) return '-'; n=Number(n); const a=Math.abs(n);
+      return a>=1e8 ? (n/1e8).toFixed(2)+'亿元' : a>=1e4 ? (n/1e4).toFixed(2)+'万元' : n.toFixed(0)+'元'; };
+    const pct=n=>(n==null||!isFinite(Number(n)))?'-':Number(n).toFixed(2)+'%';
+    // 接口 buy_seats / sell_seats 可能是 JSON 字符串（parquet 原始串）或数组，统一解析为数组
+    const parseSeats=v=>{ if(Array.isArray(v)) return v; if(typeof v==='string'){ try{ const o=JSON.parse(v); return Array.isArray(o)?o:[]; }catch(e){ return []; } } return []; };
+    const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const paint=d=>{
+      if (seq!==this.lhbSeq) return;
+      if (!d || !d.hit){ box.classList.remove('show'); box.innerHTML=''; return; }
+      const buySeats=parseSeats(d.buy_seats), sellSeats=parseSeats(d.sell_seats);
+      // 汇总表：买入额 / 卖出额 / 净买入 / 换手率，均带单位
+      const sumTbl=`<table class="lhb-tbl lhb-sum"><thead><tr><th>项目</th><th>数值</th></tr></thead><tbody>`
+        +`<tr class="buy-row"><td>买入额</td><td>${money(d.buy)}</td></tr>`
+        +`<tr class="sell-row"><td>卖出额</td><td>${money(d.sell)}</td></tr>`
+        +`<tr><td>净买入(买−卖)</td><td style="color:${Number(d.net)>=0?'#ff6b6b':'#26a69a'}">${money(d.net)}</td></tr>`
+        +`<tr><td>换手率</td><td>${pct(d.turn)}</td></tr>`
+        +`<tr><td>涨跌幅</td><td style="color:${Number(d.chg)>=0?'#ff6b6b':'#26a69a'}">${pct(d.chg)}</td></tr>`
+        +`</tbody></table>`;
+      // 席位表：买席 / 卖席 逐席位展示 名称 / 买入额 / 卖出额 / 净额，全部带单位
+      // 柱长按当前匹配数据范围内总数据（覆盖买额与卖额）的最大金额统一归一化：
+      // 买卖两列共用同一参照 maxAll，最大值满格、0 为 0，长短可横向比较；只做视觉，不改数值
+      const allSeats=buySeats.concat(sellSeats);
+      const maxAll=Math.max(0,
+        ...allSeats.map(x=>Number(x.b)||0),
+        ...allSeats.map(x=>Number(x.s)||0));
+      const barW=(v,max)=> max>0 ? Math.min(100,Math.max(0,v/max*100)).toFixed(1)+'%' : '0%';
+      // 游资名：接口已归一化为 yz_name；兼容旧数据直接读 g。无游资则空字符串（不显示占位符）。
+      const yzName=x=>{ const v=(x.yz_name!=null?x.yz_name:x.g); return v==null?'':String(v).trim(); };
+      const seatRows=(arr,cls)=>arr.map(x=>{
+        const b=Number(x.b)||0, s=Number(x.s)||0, net=b-s;
+        return `<tr class="${cls}"><td title="${esc(x.n||'')}"><span class="nm">${esc(x.n||'-')}</span></td>`
+          +`<td class="yz-cell">${esc(yzName(x))}</td>`
+          +`<td class="bar-buy" style="--barw:${barW(b,maxAll)}">${money(b)}</td>`
+          +`<td class="bar-sell" style="--barw:${barW(s,maxAll)}">${money(s)}</td>`
+          +`<td style="color:${net>=0?'#ff6b6b':'#26a69a'}">${money(net)}</td></tr>`;
+      }).join('') || `<tr><td colspan="5" style="color:var(--dim)">（无席位数据）</td></tr>`;
+      const seatTbl=`<table class="lhb-tbl"><colgroup><col class="c-seat"><col class="c-yz"><col class="c-num"><col class="c-num"><col class="c-num"></colgroup><thead><tr><th>席位</th><th>游资</th><th>买入额</th><th>卖出额</th><th>净额</th></tr></thead><tbody>`
+        +`<tr><td colspan="5" style="color:#ff6b6b;text-align:left">▼ 买方席位 Top${buySeats.length}</td></tr>`
+        +seatRows(buySeats,'buy-row')
+        +`<tr><td colspan="5" style="color:#26a69a;text-align:left">▲ 卖方席位 Top${sellSeats.length}</td></tr>`
+        +seatRows(sellSeats,'sell-row')
+        +`</tbody></table>`;
+      // 对抗 battle 红绿图：用顶层 buy/sell（元）算强度，数值与汇总表完全一致
+      const b=Math.max(0,Number(d.buy)||0), s=Math.max(0,Number(d.sell)||0), tot=b+s;
+      const bp=tot>0?(b/tot*100):50;
+      const battle=`<div class="lhb-battle"><div class="battle-title">⚔ 买卖力量对抗（按成交金额）</div>`
+        +`<div class="battle-bar"><div class="battle-buy" style="width:${bp.toFixed(1)}%"></div>`
+        +`<div class="battle-sell" style="width:${(100-bp).toFixed(1)}%"></div></div>`
+        +`<div class="battle-legend"><span class="buytxt">红·买方 ${money(d.buy)} (${bp.toFixed(1)}%)</span>`
+        +`<span class="selltxt">绿·卖方 ${money(d.sell)} (${(100-bp).toFixed(1)}%)</span></div>`
+        +`<div class="battle-net">净买入 ${money(d.net)} · ${Number(d.net)>=0?'买方占优':'卖方占优'}</div></div>`;
+      // 框1：标题 + 汇总表（项目/数值紧凑）+ 上榜原因；框2：对抗图 + 席位表（在框1右侧）
+      const pane1Cls='lhb-pane lhb-pane1'+(showLhb1?'':' hidden');
+      const pane2Cls='lhb-pane lhb-pane2'+(showLhb2?'':' hidden');
+      box.innerHTML=`<div class="${pane1Cls}">`
+          +`<h4>🐉 龙虎榜 · ${t} · ${esc(d.name||sym)}</h4>`
+          +sumTbl
+          +`<div class="reason">上榜原因：${esc(d.reason||'-')}</div>`
+        +`</div>`
+        +`<div class="${pane2Cls}">`+battle+seatTbl+`</div>`;
+      // 龙虎框改为 fixed 定位：以 readout 屏幕右缘为起点，受窗口右边界约束自动向左翻转，
+      // 保证左右栏（尤其窄右栏）两框都不溢出屏幕、不遮挡 readout。
+      box.classList.add('show');
+      const ro=this.q('readout');
+      const rr=ro?ro.getBoundingClientRect():null;
+      const rect=box.getBoundingClientRect(); // 先渲染再量真实宽度（两 pane 显隐已应用）
+      let left=rr ? rr.right+8 : (rect.left||196);
+      left=Math.min(left, window.innerWidth-rect.width-8);
+      left=Math.max(8,left);
+      box.style.left=Math.round(left)+'px';
+      box.style.top=(rr?Math.round(rr.top):36)+'px';
+    };
+    if (this.lhbCache.has(key)){ paint(this.lhbCache.get(key)); return; }
+    box.classList.remove('show');
+    try {
+      const d=await fetch(`/api/lhb/stock?symbol=${encodeURIComponent(sym)}&dt=${encodeURIComponent(t)}`).then(r=>r.json());
+      this.lhbCache.set(key,d); paint(d);
+    } catch(e){ if (seq===this.lhbSeq) box.classList.remove('show'); }
+  }
+  async refreshLhbMarkers(){
+    if (!this.candle) return;
+    const isLeader = !!(mainlineDay && mainlineDay.hit && leaderSymbol && this.current && this.current.symbol===leaderSymbol);
+    if (!showLhb && !isLeader){ try{this.candle.setMarkers([]);}catch(e){} return; }
+    const sym=this.current.symbol;
+    let lhbSet=new Set();
+    if (showLhb){
+      try {
+        if (!this.lhbDays.__sym || this.lhbDays.__sym!==sym){
+          const d=await fetch(`/api/lhb/days?symbol=${encodeURIComponent(sym)}`).then(r=>r.json());
+          this.lhbDays=new Set(d.days||[]); this.lhbDays.__sym=sym;
+        }
+        lhbSet=this.lhbDays;
+      } catch(e){ lhbSet=new Set(); }
+    }
+    const bars=this.current.bars||[];
+    let markers=bars.filter(b=>lhbSet.has(b.time))
+      .map(b=>({time:b.time, position:'aboveBar', shape:'circle', color:'#ffd54f', size:2, text:'龙'}));
+    // 当日总龙头：红色圆圈龙标——沿用龙虎榜黄标的 shape/size/position，仅把圈改红并保留文字"龙"。
+    // 与龙虎榜同日时移除黄标，避免重叠（总龙头优先）；黄标本身的现有表现不变。
+    if (isLeader && D){
+      markers = markers.filter(m=>m.time!==D);
+      if (bars.some(b=>b.time===D)) markers.push({time:D, position:'aboveBar', shape:'circle', color:'#ff1744', size:2, text:'龙'});
+    }
+    // LightweightCharts 要求 markers 按 time 升序，否则整组被拒（红标曾被 push 到末尾导致静默丢失，只剩黄标）
+    markers.sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+    try { this.candle.setMarkers(markers); } catch(e){ console.warn('setMarkers failed', e); }
+  }
+
+  activateAt(t, syncCrosshair, showTip, point, hoverP, source, hoverChart){
+    if (this.activateGuard || !this.current || !t) return;
+    const idx = this.timeToIdx.get(t);
+    if (idx == null || idx<0 || idx>=this.current.bars.length) return;
+    if (isFinite(hoverP)) this._hoverPct=hoverP;
+    this.activateGuard = true;
+    try {
+      const bar=this.current.bars[idx], sec=this.current.secondary[idx]||null;
+      this.lastHoverTime=t;
+        if (syncCrosshair){
+          this.crosshairGuard=true;
+          try {
+            const srcTurn=(hoverChart===this.chartTurn), srcRank=(hoverChart===this.chartRank);
+            const hp=(hoverP!=null&&isFinite(hoverP))?hoverP:bar.close;
+            // 主图横线：鼠标在主图时取鼠标 y 反算价格，在副图时取当日收盘价（竖线恒为 t）
+            this.chart.setCrosshairPosition((srcTurn||srcRank)?bar.close:hp,t,this.candle);
+            // 需求1：本栏两副图横线恒落在鼠标所在交易日的当日数据点上，与当日读数对齐。
+            // 保留第九轮跨栏验收：对栏（source==='peer'）的鼠标所在图类型对应副图取反算价格以保持同高度。
+            if (sec){
+              const isPeer=(source==='peer');
+              const turnY=(isPeer&&srcTurn&&isFinite(hp))?hp:(sec.fhsl??0);
+              const rankY=(isPeer&&srcRank&&isFinite(hp))?hp:rankVal(sec);
+              this.chartTurn.setCrosshairPosition(turnY,t,this.turnSeries);
+              this.chartRank.setCrosshairPosition(rankY,t,this.rankSeries);
+            }
+          } finally { this.crosshairGuard=false; }
+        }
+      this.renderReadout(t,bar,sec);
+      this.drawChips(idx);
+      this.scheduleLimitup(t);
+      // 跨栏鼠标十字线与当日信息框：按日期对齐，pct 保存鼠标纵向位置换算的价格。
+      if (source !== 'peer' && !hoverSync.on){
+        const hp=(hoverP!=null&&isFinite(hoverP))?hoverP:this._hoverPct;
+        this.applyHoverAt(t,hp,point,hoverChart);
+      }
+    } finally { this.activateGuard=false; }
+  }
+
+  hoverPrice(param, chart){
+    if (!param||!param.point) return null;
+    const s=(chart===this.chartTurn&&this.turnSeries)||(chart===this.chartRank&&this.rankSeries)||this.candle;
+    if (!s) return null;
+    try { return s.coordinateToPrice(param.point.y); } catch(e){ return null; }
+  }
+  onCrosshair(param, chart){
+    if (!this.current) return;
+    if (this.crosshairGuard) return;
+    const realPointer=!!(param.sourceEvent&&param.point);
+    if (!realPointer) return;
+    if (!this.pointerInside) return;
+    // 需求1：本栏鼠标移动时三图十字线联动，横线落在同一交易日的当日数据点上
+    if (param.time) this.activateAt(normTime(param.time), true, false, param.point, this.hoverPrice(param,chart), 'pointer', chart);
+    else { const t=this.lastHoverTime||this.rightEdgeTime(); if (t) this.activateAt(t,true,false,null,null,'pointer',chart); }
+  }
+
+  renderPool(list, titleHtml, symKey){
+    const el=this.q('pool-list');
+    if (titleHtml!=null) this.q('pool-title').innerHTML=titleHtml;
+    // 当日总龙头置顶：仅当日命中池（pool 模式、非单股查询）生效；形态相似池不置顶。
+    // 总龙头源数据无代码，leaderSymbol 由后端按名称解析；若不在命中池则补一条置顶。
+    let view=this.pool.slice();
+    const mlHit = mainlineDay && mainlineDay.hit && leaderSymbol;
+    const mlPinned = this.mode==='pool' && !singleMode && mlHit;
+    let leaderInPool=false;   // 置顶总龙是否本就在当日 max20>50% 命中池内（沿用当前池判定，不改排序）
+    if (mlPinned){
+      const at=view.findIndex(x=>x.symbol===leaderSymbol);
+      leaderInPool = at>=0;
+      const leader=at>=0?view[at]:{symbol:leaderSymbol,name:mainlineDay.leader_name||'',fhsl:null};
+      if (at>=0) view.splice(at,1);
+      view.unshift(leader);
+    }
+    if (!view.length){ el.innerHTML=`<div class="empty">该日无符合要求股票</div>`; this.applyPoolMode(); this.updatePoolCurrent(); return; }
+    el.innerHTML=view.map((s,i)=>{
+      const active=(this.current && this.current.symbol===s.symbol) || (!this.current && i===0);
+      let cells='';
+      const code6=(s.symbol||'').split('.')[0].slice(0,6);
+      const lhb=(showLhb && this.lhbDayCodes.has(code6))?'<span class="lhb-badge" title="当日龙虎榜上榜">龙</span>':'';
+      // 总龙头标注紧跟在简称后；若同时上榜龙虎榜，则排在圈龙之后（用户指定顺序）。
+      const isLeaderItem = mlPinned && s.symbol===leaderSymbol;
+      const ml=isLeaderItem?'<span class="ml-badge" title="当日总龙头">总龙</span>':'';
+      // 置顶总龙是否属于当日 max20>50% 命中池：属=绿 / 不属=红，紧跟“总龙”之后（沿用当前池判定，不改排序）。
+      const belong=isLeaderItem?(leaderInPool
+        ?'<span class="belong-badge yes" title="属于当日 max20>50% 命中池">属</span>'
+        :'<span class="belong-badge no" title="不属于当日 max20>50% 命中池">不属</span>'):'';
+      const marks=lhb+ml+belong;
+      if (this.poolMode==='name') cells=`<span>${s.name||''}${marks}</span>`;
+      else if (this.poolMode==='code') cells=`<span class="code">${s.symbol}${marks}</span>`;
+      else cells=`<span>${s.name||''}${marks}</span><span class="code">${s.symbol}</span>`;
+      return `<div class="item ${active?'active':''}" data-sym="${s.symbol}" title="自由换手率 ${f(s.fhsl)}%${s.sim!=null?' · 相似度 '+s.sim.toFixed(3):''}${(mlHit&&s.symbol===leaderSymbol)?' · 当日总龙头':''}">${cells}</div>`;
+    }).join('');
+    el.querySelectorAll('.item').forEach(item=>item.onclick=()=>{
+      el.querySelectorAll('.item').forEach(x=>x.classList.remove('active'));
+      item.classList.add('active');
+      this.loadStock(item.dataset.sym);
+      // 左栏切股 → 右栏形态相似股池联动刷新
+      if (this.mode==='pool' && rightPanel && !singleMode) rightPanel.refreshSimilar(item.dataset.sym);
+    });
+    this.applyPoolMode();
+    this.updatePoolCurrent();
+  }
+
+  // 股池展示模式：股票简称/代码/完全收起（完全收起时列表不展开，仅显示当前股票名称或代码）
+  setPoolMode(mode){
+    if (!POOL_MODES.includes(mode)) mode='both';
+    // 记住上一个"明细"粒度，供完全收起态仅显示简称或仅显示代码
+    if (mode==='name' || mode==='code' || mode==='both') this.lastDetailMode=mode==='both'?'name':mode;
+    this.poolMode=mode;
+    const sel=this.q('pool-mode');
+    if (sel) sel.value=mode;
+    this.applyPoolMode();
+    this.renderPool();
+  }
+  applyPoolMode(){
+    const pool=this.root.querySelector('.pool');
+    if (pool){
+      pool.classList.toggle('collapsed', this.poolMode==='collapsed');
+      const w=measurePoolWidth(this.poolMode,this);
+      pool.style.width=w+'px'; pool.style.minWidth=w+'px';
+    }
+    const sel=this.q('pool-mode');
+    if (sel) sel.value=this.poolMode;
+    this.updatePoolCurrent();
+  }
+  updatePoolCurrent(){
+    const el=this.q('pool-current');
+    if (!el) return;
+    if (!this.current){ el.textContent=''; return; }
+    // 完全收起：仅按上一档粒度显示当前股票简称或代码；展开态保持完整信息
+    if (this.poolMode==='collapsed' && this.lastDetailMode==='code') el.textContent=this.current.symbol||'';
+    else if (this.poolMode==='collapsed') el.textContent=this.current.name||this.current.symbol||'';
+    else el.textContent = `${this.current.name||''} ${this.current.symbol||''}`.trim();
+  }
+
+  async loadPool(){
+    this.cancelHoverTimer();
+    await this.loadLhbDay();
+    if (singleMode && this.mode==='pool'){
+      // 新首页搜索进入：股池仅当前股票，锚点为该股最新交易日；其余图表/交互完全复用原单股逻辑。
+      if (!D){
+        const info=await fetch(`/api/stock-info?symbol=${encodeURIComponent(singleSymbol)}`).then(r=>r.json());
+        D=info.latest;
+        document.getElementById('dt-title').textContent=D;
+        const sdp=document.getElementById('dt-picker'); if(sdp) sdp.value=D;
+        await this.loadLhbDay();
+      }
+      singlePool=[{symbol:singleSymbol, name:this.currentName||singleSymbol, fhsl:null}];
+      this.pool=singlePool;
+      this.renderPool(null, `查询股票<span class="pool-title-sub"> · 单股</span>`);
+      await this.loadStock(singleSymbol);
+    } else if (this.mode==='pool'){
+      this.pool=await fetch(`/api/day_hits?dt=${encodeURIComponent(D)}`).then(r=>r.json());
+      this.renderPool(null, `当日股票池（${this.pool.length}）<span class="pool-title-sub"> · 换手降序</span>`);
+      // 默认 current 规则：当日含总龙头则指向总龙头（K线/副图/信息区随之对齐），否则指向股票池第一个。
+      // 总龙头可能不在 max20>50% 命中池内（renderPool 已补置顶项），此处独立判断，不依赖 this.pool[0]。
+      const defaultSymbol = (!singleMode && mainlineDay && mainlineDay.hit && leaderSymbol)
+        ? leaderSymbol
+        : (this.pool.length ? this.pool[0].symbol : null);
+      if (defaultSymbol) await this.loadStock(defaultSymbol);
+    } else {
+      const src=this.similarSymbol;
+      if (!src){ this.pool=[]; this.renderPool(null,'形态相似股池'); this.clearChart(); return; }
+      this.pool=await fetch(`/api/similar?dt=${encodeURIComponent(D)}&symbol=${encodeURIComponent(src)}`).then(r=>r.json());
+      const th=shapeMeta?shapeMeta.sim_threshold:0.8;
+      this.renderPool(null, `形态相似股池（${this.pool.length}）<span class="pool-title-sub"> · 基准 ${src} · sim≥${th}</span>`);
+      if (this.pool.length) await this.loadStock(this.pool[0].symbol);
+      else this.clearChart();  // 切换后无形态相似股：清空/隐藏旧股票的 K线与全部信息，杜绝残留
+    }
+  }
+
+  // 清空本栏 K线与全部信息（similar 模式无相似股时用；不触碰对栏，不动数据口径）
+  clearChart(){
+    this.cancelHoverTimer();
+    this.current=null;
+    this.chipData=null;
+    this.lastHoverTime=null;
+    const seq=++this.loadSeq;  // 使在途 loadStock 响应作废
+    this.q('info').textContent='该基准股票当日无形态相似股';
+    this.q('readout').innerHTML='';
+    const lb=this.q('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
+    const side=this.q('side-content'); if(side) side.innerHTML='<div class="empty" style="padding:10px;font-size:11px">涨停基因 · 无相似股</div>';
+    try { if(this.candle) this.candle.setData([]); } catch(e){}
+    MA_N.forEach(n=>{ try{ if(this.maSeries[n]) this.maSeries[n].setData([]); }catch(e){} });
+    try { if(this.vols) this.vols.setData([]); } catch(e){}
+    try { if(this.turnSeries) this.turnSeries.setData([]); } catch(e){}
+    try { if(this.ma5TurnSeries) this.ma5TurnSeries.setData([]); } catch(e){}
+    try { if(this.rankSeries) this.rankSeries.setData([]); } catch(e){}
+    this.drawChips(null);
+    this.updatePoolCurrent();
+    return seq;
+  }
+
+  async refreshSimilar(symbol){
+    this.similarSymbol=symbol;
+    await this.loadPool();
+  }
+
+  async loadStock(symbol){
+    const period=document.getElementById('period').value;
+    const adj=document.getElementById('adj').value;
+    const seq=++this.loadSeq;  // 竞态保护：快速连续切换时只接受最后一次响应
+    this.q('info').textContent=`${symbol} · 加载中…`;
+    const data=await fetch(`/api/stock?symbol=${encodeURIComponent(symbol)}&anchor=${D}&adj=${adj}&period=${period}`).then(r=>r.json());
+    if (seq!==this.loadSeq) return;
+    if (!data || !Array.isArray(data.bars) || !Array.isArray(data.secondary)){
+      this.q('info').textContent=`${symbol} · 数据加载异常，请重试`;
+      return;
+    }
+    this.suppressViewEmitUntil=Date.now()+1200; // setData 的默认范围变化不得广播到对栏
+    this.current=data;
+    // 默认 current 规则的高亮同步：renderPool 先于 loadStock 执行时 current 尚为空，
+    // 这里按实际加载的 symbol 校正 active，确保置顶总龙/首个股票的高亮与 K线信息区一致。
+    this.q('pool-list').querySelectorAll('.item').forEach(it=>it.classList.toggle('active', it.dataset.sym===symbol));
+    if (singleMode && this.mode==='pool' && data.name){
+      this.currentName=data.name;
+      const item=this.q('pool-list').querySelector('.item.active');
+      const nameSpan=item && item.querySelector('span:not(.code)');
+      if (nameSpan) nameSpan.textContent=data.name;
+      singlePool[0].name=data.name;
+      this.updatePoolCurrent();
+    }
+    this.lastHoverTime=null;
+    this.updatePoolCurrent();
+    this.timeToIdx=new Map(data.bars.map((b,i)=>[b.time,i]));
+    this.chipData=computeChips(data.bars,data.secondary);
+    this.q('info').textContent=
+      `${symbol} ${data.name||''} · ${period} · ${adj==='backward'?'后复权':'前复权'} · `
+      +`共 ${data.meta.total_days} 日 · 亮区 ${data.meta.lit_days} 日 · 中亮 ${data.meta.mid_days||0} 日 · 命中 ${data.meta.hit_days} 日 · 拖动/滚轮查看其它日期`;
+    this.applyBarColors();
+    this.refreshLhbMarkers();  // 龙虎榜当日标注（series marker，随缩放平移跟随）
+    MA_N.forEach(n=>this.maSeries[n].setData(data.bars.filter(b=>b['ma'+n]!=null).map(b=>({time:b.time,value:b['ma'+n]}))));
+    this.applyMaVisibility();
+    const sec=data.secondary;
+    this.turnSeries.setData(sec.map(b=>({time:b.time,value:b.fhsl??0,color:b.fhsl_ma5!=null?'#1e6f8f':'#253244'})));
+    this.ma5TurnSeries.setData(sec.filter(b=>b.fhsl_ma5!=null).map(b=>({time:b.time,value:b.fhsl_ma5})));
+    this.rankSeries.setData(sec.map(b=>({time:b.time,value:rankVal(b),color:b.rank_n&&b.rank_n<=Math.max(1,Math.round((b.rank_total||0)*0.05))?'#e05252':'#395a7a'})));
+    let idx=data.bars.findIndex(b=>b.time===D);
+    if (idx<0 && period!=='day'){
+      const grp=period==='month'?D.slice(0,7):(()=>{const d=new Date(D+'T00:00:00');d.setDate(d.getDate()-d.getDay()+1);return localDate(d);})();
+      idx=data.bars.findIndex(b=>b.group===grp);
+    }
+    if (idx<0) idx=Math.min(data.anchor_pos||0,data.bars.length-1);
+    const before=period==='day'?800:120, after=period==='day'?200:40;
+    const range={from:Math.max(0,idx-before),to:Math.min(data.bars.length-1,idx+after)};
+    requestAnimationFrame(()=>{
+      // 先同步宽度：applyOptions 会按固定 barSpacing 重算可视范围；必须放在设窗口之前，
+      // 否则它会用 setData 后的默认范围覆盖我们刚写回的目标窗口（曾导致默认视窗漂到最右端）。
+      this.syncChartWidths();
+      // 程序化重置窗口不广播（切股/切周期各自回到 D± 默认窗口），避免覆盖另一栏
+      this.viewEmitter=true;
+      this.syncing.on=true;
+      try {
+        [this.chart,this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range));
+      } finally { this.syncing.on=false; this.viewEmitter=false; this.suppressViewEmitUntil=0; }
+      const rightIdx=Math.max(0,Math.min(range.to,data.bars.length-1));
+      const t=data.bars[rightIdx].time;
+      if (t){
+        this.activateAt(t,true,false,null,null,'programmatic');
+        const redraw=()=>{const i=this.timeToIdx.get(t);if(i!=null)this.drawChips(i);};
+        requestAnimationFrame(redraw);
+        setTimeout(redraw,80);
+      }
+    });
+  }
+
+  applyMaVisibility(){
+    const on=maCfg[document.getElementById('period').value]||[];
+    MA_N.forEach(n=>this.maSeries[n].applyOptions({visible:on.includes(n)}));
+  }
+}
+
+function buildMaPanel(){
+  const pop=document.getElementById('ma-pop');
+  pop.innerHTML='';
+  ['day','week','month'].forEach(p=>{
+    const h=document.createElement('h4');
+    h.textContent=p==='day'?'日线均线':(p==='week'?'周线均线':'月线均线');
+    pop.appendChild(h);
+    const box=document.createElement('div');
+    MA_N.forEach(n=>{
+      const label=document.createElement('label');
+      const cb=document.createElement('input');
+      cb.type='checkbox'; cb.checked=maCfg[p].includes(n); cb.dataset.period=p; cb.dataset.n=n;
+      cb.onchange=()=>{
+        const set=new Set(maCfg[p]);
+        if (cb.checked) set.add(n); else set.delete(n);
+        maCfg[p]=MA_N.filter(x=>set.has(x));
+        saveMaCfg(maCfg);
+        panels.forEach(panel=>panel.applyMaVisibility());
+        panels.forEach(panel=>{if(panel.lastHoverTime)panel.activateAt(panel.lastHoverTime,false,false,null);});
+        document.getElementById('ma-summary').textContent='均线设置 ✓';
+      };
+      label.append(cb,document.createTextNode('MA'+n));
+      box.appendChild(label);
+    });
+    pop.appendChild(box);
+  });
+}
+
+function bindGlobal(){
+  document.getElementById('period').onchange=()=>{
+    panels.forEach(p=>p.cancelHoverTimer());
+    panels.forEach(p=>{if(p.current)p.loadStock(p.current.symbol);});
+  };
+  document.getElementById('adj').onchange=()=>{
+    panels.forEach(p=>p.cancelHoverTimer());
+    panels.forEach(p=>{if(p.current)p.loadStock(p.current.symbol);});
+  };
+  const btn=document.getElementById('compare-toggle');
+  if (singleMode) btn.style.display='none';
+  btn.onclick=()=>{
+    const rp=document.getElementById('panel-right');
+    if (rp.style.display!=='none'){
+      rp.style.display='none'; btn.classList.remove('on'); btn.textContent='两股对比';
+      if (rightPanel) rightPanel.cancelHoverTimer();
+      return;
+    }
+    if (!rightPanel){
+      // 右栏结构与左栏完全一致：用初始模板克隆并给 id 加 -r 后缀（绝不复制左栏已生成的 canvas）
+      rp.innerHTML=PANEL_TEMPLATE.replace(/id="([^"]+)"/g,(m,id)=>`id="${id}-r"`);
+      rp.style.display='';
+      rightPanel=new Panel('-r',rp,'similar');
+      panels.push(rightPanel);
+      const src=leftPanel.current?leftPanel.current.symbol:(leftPanel.pool[0]&&leftPanel.pool[0].symbol);
+      if (src) rightPanel.refreshSimilar(src);
+    } else {
+      rp.style.display='';
+      requestAnimationFrame(()=>rightPanel.syncChartWidths());
+      rightPanel.refreshSimilar(leftPanel.current?leftPanel.current.symbol:(leftPanel.pool[0]&&leftPanel.pool[0].symbol));
+    }
+    btn.classList.add('on'); btn.textContent='关闭对比';
+  };
+}
+
+document.getElementById('dt-title').textContent=D || '最新交易日';
+// 日期选择器：显示当前 D，选择后直达 /detail?dt=所选日期（不保留 single 参数）
+const dtPicker=document.getElementById('dt-picker');
+if (dtPicker){
+  if (D) dtPicker.value=D;
+  dtPicker.onchange=()=>{ if (dtPicker.value) location.href='/detail?dt='+dtPicker.value; };
+}
+buildMaPanel();
+bindGlobal();
+leftPanel=new Panel('',document.getElementById('panel-left'),'pool');
+panels.push(leftPanel);
+// 先载入当日总龙头，确保首屏股票池就能置顶与标注
+loadMainlineDay().then(()=>{
+  leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
+}).catch(()=>{
+  leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
+});
+fetch('/api/meta').then(r=>r.json()).then(m=>{shapeMeta=m.shape||null;}).catch(()=>{});
+// 主题切换：三页共用 GFXTheme，切换时实时重绘所有 Panel 的图表与筹码画布
+window.addEventListener('gfx-themechange',()=>panels.forEach(p=>p.applyTheme()));
+// 全局设置变更：股票池默认展示 + 龙虎榜开关，立即联动所有面板
+window.addEventListener('gfx-settingschange',e=>{
+  showLhb = e.detail.showLhb;
+  if (e.detail.showReadout != null) showReadout = e.detail.showReadout;
+  if (e.detail.showLhb1 != null) showLhb1 = e.detail.showLhb1;
+  if (e.detail.showLhb2 != null) showLhb2 = e.detail.showLhb2;
+  panels.forEach(p=>{
+    p.setPoolMode(e.detail.poolMode);
+    p.refreshLhbMarkers();
+    const ro=p.q('readout'); if(ro) ro.style.display = showReadout ? '' : 'none';
+    const lb=p.q('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
+    // 已渲染的龙虎框在未移出鼠标时即时应用框1/框2显隐
+    const p1=p.root.querySelector('.lhb-pane1'), p2=p.root.querySelector('.lhb-pane2');
+    if(p1) p1.classList.toggle('hidden', !showLhb1);
+    if(p2) p2.classList.toggle('hidden', !showLhb2);
+  });
+});
+// 首屏应用读出现状（页面加载时读取的持久化值）
+panels.forEach(p=>{ const ro=p.q('readout'); if(ro) ro.style.display = showReadout ? '' : 'none'; });
+</script>
+</body>
+</html>

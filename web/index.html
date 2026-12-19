@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投研可视化系统 · 全景</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+<script src="/theme.js"></script>
+<script src="/settings.js"></script>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page-bg); color:var(--txt);
+          font-family:'Segoe UI','Microsoft YaHei',sans-serif; min-height:100vh; transition:background .25s,color .25s; }
+  header { padding:22px 32px 10px; border-bottom:1px solid var(--line); }
+  h1 { margin:0; font-size:22px; letter-spacing:2px; color:var(--txt); }
+  h1 a.home-link { color:inherit; text-decoration:none; cursor:pointer; }
+  h1 a.home-link:hover { color:var(--cyan); }
+  h1 small { color:var(--cyan); font-size:12px; letter-spacing:1px; margin-left:14px; }
+  .stat { color:var(--dim); font-size:12px; margin-top:8px; }
+  #rows { padding:14px 22px 40px; }
+  .row { position:relative; margin:10px 0; border:1px solid var(--line); border-radius:8px;
+         background:var(--card); overflow:hidden; }
+  .row-label { position:absolute; left:12px; top:8px; z-index:2; font-size:12px; color:var(--cyan); opacity:.85; pointer-events:none; }
+  .chart { width:100%; height:210px; cursor:crosshair; }
+  .loading { padding:40px; color:var(--cyan); }
+  .tip { position:fixed; z-index:99; pointer-events:none; background:var(--panel); border:1px solid var(--cyan);
+         padding:8px 12px; font-size:12px; border-radius:5px; color:var(--txt); opacity:0; transition:opacity .12s; white-space:nowrap;
+         box-shadow:0 4px 24px #0008; }
+  footer { padding:0 32px 28px; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1><a class="home-link" href="/" title="返回首页">投研可视化系统</a> <small>MAX20 &gt; 50% · 主板股票全景</small></h1>
+    <div class="stat" id="stat">数据加载中…</div>
+  </div>
+</header>
+<div id="rows"><div class="row"><div class="row-label">加载中…</div></div></div>
+<div class="tip" id="tip"></div>
+<footer>点击折线所在区域的任意日期位置 → 查看当日股票池与 K 线详情。数据口径：后复权 · 主板 · max20_gt50。</footer>
+<script src="/vendor/echarts.min.js"></script>
+<script>
+const SEGMENTS = [
+  ['2016-01-01','2017-12-31'], ['2018-01-01','2019-12-31'], ['2020-01-01','2021-12-31'],
+  ['2022-01-01','2023-12-31'], ['2024-01-01','2026-12-31']
+];
+const root = document.getElementById('rows');
+let charts = [];
+const tip = document.getElementById('tip');
+let metaCache = null;
+
+function themeColors(){
+  const cs=getComputedStyle(document.documentElement), g=n=>cs.getPropertyValue(n).trim();
+  return {cyan:g('--cyan')||'#22d3ee', dim:g('--dim')||'#5b7fa6', line:g('--line')||'#123356',
+    txt:g('--txt')||'#d7e9ff', tipBg:g('--panel')||'#07172e', area:(g('--cyan')||'#22d3ee')+'2e'};
+}
+let C = themeColors();
+// 主题切换：折线配色、坐标轴、提示框实时跟随，跳转/刷新后由 theme.js 从 localStorage 恢复
+window.addEventListener('gfx-themechange', () => {
+  C = themeColors();
+  charts.forEach(ch => ch.setOption({
+    series:[{ lineStyle:{color:C.cyan}, areaStyle:{color:C.area}, itemStyle:{color:C.cyan} }],
+    xAxis:{ axisLabel:{color:C.dim} },
+    yAxis:{ axisLabel:{color:C.dim}, splitLine:{lineStyle:{color:C.line}} },
+    tooltip:{ backgroundColor:C.tipBg, borderColor:C.cyan, textStyle:{color:C.txt} }
+  }));
+});
+
+async function main() {
+  const [counts, meta] = await Promise.all([
+    fetch('/api/counts').then(r=>r.json()),
+    fetch('/api/meta').then(r=>r.json()),
+  ]);
+  metaCache = meta;
+  document.querySelector('.stat').textContent =
+    `主板 ${meta.stocks} 只 · ${meta.days} 个交易日 · ${meta.date_min} ~ ${meta.date_max} · `
+    + `命中 ${meta.hit_pairs.toLocaleString()} 次 / ${meta.hit_days} 天 · 纵轴：未来20日最高价较当日收盘涨幅>50%的股票数`;
+
+  const data = counts.map(r => [r.dt, r.cnt]);
+  root.innerHTML = '';
+  SEGMENTS.forEach(([start,end],idx) => {
+    const seg = data.filter(r => r[0] >= start && r[0] <= end);
+    const div = document.createElement('div'); div.className='row';
+    const label = document.createElement('div'); label.className='row-label';
+    label.textContent = `${start.slice(0,4)}–${end.slice(0,4)} · 股票数`;
+    const chartDiv = document.createElement('div'); chartDiv.className='chart';
+    div.append(label, chartDiv);
+    root.appendChild(div);
+    const chart = echarts.init(chartDiv, null, {renderer:'canvas'});
+    chartDiv.style.height='210px';
+    chart.__seg = seg; // 原始 [日期字符串, 数量]，dataIndex 直接映射，禁止 UTC 格式化
+    charts.push(chart);
+    chart.setOption({
+      animation:false, grid:{left:56,right:28,top:36,bottom:34},
+      tooltip:{ trigger:'axis', backgroundColor:C.tipBg, borderColor:C.cyan, textStyle:{color:C.txt},
+        // 日期取 series 原始字符串 p.value[0]（XXXX-XX-XX），不用 time 轴的数值 axisValue
+        formatter: p => {
+          const raw = p[0].value && p[0].value[0];
+          const day = String(raw || p[0].axisValue).slice(0,10);
+          return `${day}<br/>max20_gt50 数量：<b style="color:${C.cyan}">${p[0].value[1]}</b>`;
+        } },
+      xAxis:{ type:'time', axisLabel:{color:C.dim,fontSize:10}, splitLine:{show:false} },
+      yAxis:{ type:'value', axisLabel:{color:C.dim}, splitLine:{lineStyle:{color:C.line}} },
+      dataZoom:[{type:'inside',filterMode:'none'}],
+      series:[{ type:'line', data:seg, showSymbol:false, smooth:false,
+        lineStyle:{color:C.cyan,width:1.4}, areaStyle:{color:C.area},
+        itemStyle:{color:C.cyan}, emphasis:{ focus:'series' } }]
+    });
+
+    // 任意位置点击（线段空白区也算）：convertFromPixel 反算最接近的日期，
+    // 再用 dataIndex 从原始日期字符串取 D 日，避免 toISOString/UTC 时区偏移。
+    chart.getZr().on('click', ev => {
+      if (ev.target && ev.target.type === 'text') return;
+      const pt = [ev.offsetX, ev.offsetY];
+      if (!chart.containPixel('grid', pt)) return;
+      const coord = chart.convertFromPixel({xAxisIndex:0, yAxisIndex:0}, pt);
+      if (!coord || !isFinite(coord[0])) return;
+      const seg = chart.__seg || [];
+      if (!seg.length) return;
+      const ts = +coord[0];
+      let lo = 0, hi = seg.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (+new Date(seg[mid][0]) < ts) lo = mid + 1; else hi = mid;
+      }
+      if (lo > 0 && Math.abs(+new Date(seg[lo-1][0]) - ts) < Math.abs(+new Date(seg[lo][0]) - ts)) lo -= 1;
+      const row = seg[lo];
+      if (row) location.href = `/detail?dt=${String(row[0]).slice(0,10)}`;
+    });
+
+  });
+  new ResizeObserver(() => charts.forEach(c=>c.resize())).observe(root);
+}
+main().catch(e => { root.innerHTML = `<div class="loading">加载失败：${e.message}</div>`; });
+</script>
+</body>
+</html>

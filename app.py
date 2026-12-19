@@ -1,0 +1,1092 @@
+# -*- coding: utf-8 -*-
+"""投研可视化系统 — FastAPI 后端。
+
+启动： conda activate stock && python app.py  ->  http://127.0.0.1:8765
+
+所有查询走 DuckDB 直接读 Parquet 后端数据库；前复权/后复权按请求切换。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import unicodedata
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import duckdb
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+PROJ = Path(__file__).resolve().parent
+DATA = PROJ / "data"
+WEB = PROJ / "web"
+MA_LIST = (5, 10, 20, 30, 60, 120, 250)
+app = FastAPI(title="投研可视化系统", docs_url=None)
+app.mount("/vendor", StaticFiles(directory=str(WEB / "vendor")), name="vendor")
+
+
+@app.get("/theme.css")
+def theme_css():
+    return FileResponse(str(WEB / "theme.css"), media_type="text/css")
+
+
+@app.get("/theme.js")
+def theme_js():
+    return FileResponse(str(WEB / "theme.js"), media_type="application/javascript")
+
+
+@app.get("/settings.css")
+def settings_css():
+    return FileResponse(str(WEB / "settings.css"), media_type="text/css")
+
+
+@app.get("/settings.js")
+def settings_js():
+    return FileResponse(str(WEB / "settings.js"), media_type="application/javascript")
+
+_con: duckdb.DuckDBPyConnection | None = None
+# FastAPI 同步端点跑在线程池，多个请求会并发访问同一 DuckDB 连接。
+# DuckDB 单连接不是线程安全的：并发 execute/fetch 会互相踩，曾导致 /api/stock 返回缺 bars 的错结果。
+# 用可重入锁把「execute → fetch」整体串行化（con() 初始化也在此锁内）。
+DB_LOCK = threading.RLock()
+
+
+def con() -> duckdb.DuckDBPyConnection:
+    """内存 DuckDB + Parquet VIEW：不锁定 build.duckdb，构建脚本可随时重跑。"""
+    global _con
+    with DB_LOCK:
+        if _con is None:
+            _con = duckdb.connect(":memory:")
+            _con.execute("SET threads=4")
+            _con.execute("SET memory_limit='4GB'")
+            p = str(DATA).replace("'", "''")
+            for name, fn in [
+                ("daily_bw_view", "daily_bw.parquet"),
+                ("daily_fw_view", "daily_fw.parquet"),
+                ("stocks_view", "stocks.parquet"),
+                ("daily_counts_view", "daily_counts.parquet"),
+                ("day_hits_view", "day_hits.parquet"),
+                ("limitup_view", "limitup_days.parquet"),
+                ("shape_feats_view", "shape_feats.parquet"),
+                ("shape_pairs_view", "shape_pairs.parquet"),
+            ]:
+                _con.execute(f"CREATE VIEW {name} AS SELECT * FROM read_parquet('{p}/{fn}')")
+            # 龙虎榜：文件可能尚不存在（未构建），存在时才建 VIEW，避免拖垮其它接口。
+            lhb = DATA / "lhb.parquet"
+            if lhb.exists():
+                _con.execute(f"CREATE VIEW lhb_view AS SELECT * FROM read_parquet('{str(lhb).replace(chr(39), chr(39)*2)}')")
+            # 总龙头（mainline）：同样惰性建 VIEW，仅供标注/展示，不参与选股口径。
+            ml = DATA / "mainline.parquet"
+            if ml.exists():
+                _con.execute(f"CREATE VIEW mainline_view AS SELECT * FROM read_parquet('{str(ml).replace(chr(39), chr(39)*2)}')")
+        return _con
+
+
+def scalar(sql: str, params: list | None = None):
+    with DB_LOCK:
+        row = con().execute(sql, params or []).fetchone()
+    return row[0] if row else None
+
+
+def rows(sql: str, params: list | None = None) -> list[dict]:
+    with DB_LOCK:
+        cur = con().execute(sql, params or [])
+        cols = [d[0] for d in cur.description]
+        data = cur.fetchall()
+    return [dict(zip(cols, r)) for r in data]
+
+
+def check_ready():
+    if not (DATA / "daily_bw.parquet").exists():
+        raise HTTPException(503, "数据尚未生成，请先运行 build_data.py")
+
+
+# ---------------- 数据源路径配置（三个更新项可切换，持久化到 data/source_paths.json） ----------------
+# 现有配置里原本没有路径项，这里接入可枚举路径列表：current 为当前使用路径，options 为可切换候选。
+SOURCE_CFG_FILE = DATA / "source_paths.json"
+_DEFAULT_SOURCES = {
+    "quantdb": {
+        "current": r"D:\Users\KFish\Documents\Data\quantdb",
+        "options": [
+            r"D:\Users\KFish\Documents\Data\quantdb",
+            str(PROJ.parent / "quantdb"),
+            str(DATA / "quantdb"),
+        ],
+    },
+    "lhb": {
+        "current": str(PROJ.parent / "lhb-scraper" / "lhb_data"),
+        "options": [
+            str(PROJ.parent / "lhb-scraper" / "lhb_data"),
+            str(DATA / "lhb_data"),
+            str(PROJ.parent / "lhb_data"),
+        ],
+    },
+    "mainline": {
+        "current": str(PROJ.parent / "mainline-scraper" / "mainline_data"),
+        "options": [
+            str(PROJ.parent / "mainline-scraper" / "mainline_data"),
+            str(DATA / "mainline_data"),
+            str(PROJ.parent / "mainline_data"),
+        ],
+    },
+}
+
+
+def load_sources() -> dict:
+    """读取数据源配置；缺省项用内置枚举补齐，兼容旧配置。"""
+    cfg = json.loads(json.dumps(_DEFAULT_SOURCES))
+    try:
+        saved = json.loads(SOURCE_CFG_FILE.read_text(encoding="utf-8"))
+        for key in cfg:
+            if key not in saved or not isinstance(saved[key], dict):
+                continue
+            cur = saved[key].get("current")
+            if isinstance(cur, str) and cur.strip():
+                cfg[key]["current"] = cur.strip()
+            opts = saved[key].get("options")
+            if isinstance(opts, list) and opts:
+                cfg[key]["options"] = [str(o) for o in opts]
+    except Exception:
+        pass
+    return cfg
+
+
+def save_sources(cfg: dict) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    SOURCE_CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def source_path(key: str) -> Path:
+    """某项数据源的当前路径（路径切换后所有更新/指纹判断都走这里）。"""
+    cur = load_sources().get(key, {}).get("current")
+    return Path(cur or _DEFAULT_SOURCES[key]["current"])
+
+
+BUILD_LOCK = threading.Lock()
+BUILD_STATE: dict = {"running": False, "last_ok": None, "last_error": None, "log": [], "started_at": None, "finished_at": None}
+
+# ---------------- quantdb 增量指纹 ----------------
+# build_data.py 会把全部分区读进来重建 Parquet（CREATE OR REPLACE + COPY 覆盖），
+# 本身是"全量重写"；这里在触发端加目录指纹短路：源分区无新/变文件时跳过重建，
+# 效果与 lhb/mainline 的"有增量才更新"一致，避免每次空跑全量。
+QUANTDB_STATE_FILE = DATA / "quantdb_state.json"
+
+
+def quantdb_scan() -> dict:
+    """扫描 quantdb 参与构建的分区/基础文件，返回 (文件数, 最大mtime, 总字节)。"""
+    root = source_path("quantdb")
+    patterns = [
+        "1_kline_data/daily_backward/dt=*/data.parquet",
+        "1_kline_data/daily_forward/dt=*/data.parquet",
+        "1_kline_data/daily_unadjusted/dt=*/data.parquet",
+        "2_base_sector/trading_calendar/trading_days.parquet",
+        "2_base_sector/instrument_detail/instrument_list.parquet",
+        "3_financial_data/capital/*.parquet",
+    ]
+    files, max_mt, total = 0, 0.0, 0
+    for pat in patterns:
+        for fp in root.glob(pat):
+            try:
+                st = fp.stat()
+                files += 1
+                max_mt = max(max_mt, st.st_mtime)
+                total += st.st_size
+            except OSError:
+                pass
+    return {"files": files, "max_mtime": max_mt, "bytes": total, "path": str(root)}
+
+
+def quantdb_load_state() -> dict:
+    try:
+        return json.loads(QUANTDB_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _src_latest_trade_day() -> str:
+    """源 daily_backward 分区的最新交易日（YYYY-MM-DD），空则 ''。"""
+    root = source_path("quantdb")
+    dirs = sorted((root / "1_kline_data" / "daily_backward").glob("dt=*"))
+    days = []
+    for d in dirs:
+        m = re.fullmatch(r"dt=(\d{4})(\d{2})(\d{2})", d.name)
+        if m:
+            days.append("-".join(m.groups()))
+    return max(days) if days else ""
+
+
+def _parquet_latest_trade_day() -> str:
+    """产物 daily_bw.parquet 的最新交易日（YYYY-MM-DD），空则 ''。"""
+    pq = DATA / "daily_bw.parquet"
+    if not pq.exists():
+        return ""
+    try:
+        with DB_LOCK:
+            c = con()
+            r = c.execute("SELECT max(CAST(dt AS VARCHAR)) FROM read_parquet(?)", [str(pq)]).fetchone()
+            v = str(r[0]) if r and r[0] else ""
+            return v[:10]  # 兼容 DATE / TIMESTAMP / VARCHAR，统一取 YYYY-MM-DD
+    except Exception:
+        return ""
+
+
+def quantdb_has_increment() -> bool:
+    """quantdb 是否有尚未构建进 Parquet 的源变更（含路径切换 / 交易日落后）。
+
+    判据优先级（实证优先，不盲信 state 指纹）：
+    1. 产物不存在 → 有源即需构建；
+    2. 源最新交易日 > 产物最新交易日 → 有增量（覆盖 state 指纹被错误认领的情形）；
+    3. 路径切换 / state 文件指纹变化 → 有增量（兜底捕获非日期类变更）。
+    """
+    cur = quantdb_scan()
+    prev = quantdb_load_state()
+    if not (DATA / "daily_bw.parquet").exists():
+        return cur["files"] > 0
+    src_day = _src_latest_trade_day()
+    out_day = _parquet_latest_trade_day()
+    if src_day and out_day and src_day > out_day:
+        return True
+    if not prev:
+        return True
+    if prev.get("path") and cur.get("path") and prev["path"] != cur["path"]:
+        return True
+    return (cur["files"] != prev.get("files") or
+            cur["bytes"] != prev.get("bytes") or
+            abs(cur["max_mtime"] - prev.get("max_mtime", 0)) > 1e-6)
+
+
+# 龙虎榜：增量更新只检查 lhb_data 目录是否有新/变文件，不调用过时爬虫。
+LHB_SRC = PROJ.parent / "lhb-scraper" / "lhb_data"
+LHB_PARQUET = DATA / "lhb.parquet"
+LHB_STATE_FILE = DATA / "lhb_state.json"
+LHB_LOCK = threading.Lock()
+LHB_STATE: dict = {"running": False, "last_ok": None, "last_error": None, "log": [], "finished_at": None}
+
+
+def lhb_scan() -> dict:
+    """扫描龙虎榜源目录，返回增量指纹：按日 JSON 数量 + 最大 mtime + 总字节。"""
+    src = source_path("lhb")
+    if not src.exists():
+        return {"files": 0, "max_mtime": 0.0, "bytes": 0, "path": str(src)}
+    files = list(src.glob("????-??-??.json"))
+    max_mt = 0.0
+    total = 0
+    for fp in files:
+        try:
+            st = fp.stat()
+            max_mt = max(max_mt, st.st_mtime)
+            total += st.st_size
+        except OSError:
+            pass
+    return {"files": len(files), "max_mtime": max_mt, "bytes": total, "path": str(src)}
+
+
+def lhb_load_state() -> dict:
+    try:
+        return json.loads(LHB_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def lhb_has_increment() -> bool:
+    """是否存在尚未构建进 parquet 的增量文件。"""
+    cur = lhb_scan()
+    prev = lhb_load_state()
+    if not LHB_PARQUET.exists():
+        return cur["files"] > 0
+    # 路径切换视为一次新源，强制重建（state 里记录上次构建所用路径）。
+    if prev.get("path") and cur.get("path") and prev["path"] != cur["path"]:
+        return True
+    return (cur["files"] != prev.get("files") or
+            cur["bytes"] != prev.get("bytes") or
+            abs(cur["max_mtime"] - prev.get("max_mtime", 0)) > 1e-6)
+
+
+def lhb_meta() -> dict:
+    prev = lhb_load_state()
+    cur = lhb_scan()
+    built = LHB_PARQUET.exists()
+    info = {"built": built, "source_files": cur["files"], "last_build": prev.get("built_at"),
+            "has_increment": lhb_has_increment()}
+    if built:
+        try:
+            with DB_LOCK:
+                c = con()
+                info["rows"] = c.execute("SELECT count(*) FROM lhb_view").fetchone()[0]
+                info["days"] = c.execute("SELECT count(DISTINCT day) FROM lhb_view").fetchone()[0]
+                rng = c.execute("SELECT min(day), max(day) FROM lhb_view").fetchone()
+                info["date_min"] = str(rng[0]) if rng[0] else None
+                info["date_max"] = str(rng[1]) if rng[1] else None
+        except Exception:
+            pass
+    return info
+
+
+def python_exe() -> str:
+    env_py = os.environ.get("STOCK_PYTHON")
+    if env_py and Path(env_py).exists():
+        return env_py
+    candidates = [
+        r"D:\Softwares\miniconda3\envs\stock\python.exe",
+        r"C:\Users\KFish\miniconda3\envs\stock\python.exe",
+        sys.executable,
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return c
+    return sys.executable
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    """新首页：简洁搜索 + 功能盒 + 左下设置。"""
+    return FileResponse(str(WEB / "home.html"))
+
+
+@app.get("/analysis", response_class=HTMLResponse)
+def analysis():
+    """原高收益分析首页（五段折线图）：从新首页功能盒进入。"""
+    return FileResponse(str(WEB / "index.html"))
+
+
+@app.get("/detail", response_class=HTMLResponse)
+def detail():
+    return FileResponse(str(WEB / "detail.html"))
+
+
+# 搜索输入/股票名称的归一化：去掉全部空白与特殊符号，全角转半角、统一大写（A/a、Ａ→A 同价）。
+_SEARCH_CLEAN_RE = re.compile(r"[^0-9A-Z\u4e00-\u9fff]")
+_STOCK_CACHE: dict | None = None
+
+
+def normalize_search(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value or "")
+    return _SEARCH_CLEAN_RE.sub("", text).upper()
+
+
+def stock_catalog() -> list[dict]:
+    """股票目录缓存：代码/名称归一化 + 最新交易日，供搜索与直接跳转使用。"""
+    global _STOCK_CACHE
+    with DB_LOCK:
+        if _STOCK_CACHE is None:
+            stocks = rows("SELECT symbol, name, list_date FROM stocks_view ORDER BY symbol")
+            latest = {
+                r["symbol"]: r["dt"]
+                for r in rows("SELECT symbol, max(dt) AS dt FROM daily_bw_view GROUP BY symbol")
+            }
+            _STOCK_CACHE = [
+                {
+                    "symbol": s["symbol"],
+                    "name": s["name"] or "",
+                    "symbol6": (s["symbol"] or "").split(".")[0],
+                    "code_key": normalize_search(s["symbol"]),
+                    "name_key": normalize_search(s["name"] or ""),
+                    "latest": latest.get(s["symbol"]),
+                }
+                for s in stocks
+            ]
+        return _STOCK_CACHE
+
+
+def find_stock(query: str) -> dict | None:
+    key = normalize_search(query)
+    if not key:
+        return None
+    catalog = stock_catalog()
+    # 精确命中优先：六位代码 > 完整代码 > 归一化后的名称。
+    for field in ("symbol6", "code_key", "name_key"):
+        for s in catalog:
+            if key == normalize_search(s[field]):
+                return s
+    # 输入更长时支持前缀：代码前缀（>=3）、名称前缀（>=2）。
+    if len(key) >= 2:
+        for field in ("code_key", "name_key"):
+            for s in catalog:
+                if normalize_search(s[field]).startswith(key):
+                    return s
+    return None
+
+
+@app.get("/api/stocks")
+def api_stocks():
+    check_ready()
+    return [
+        {"symbol": s["symbol"], "name": s["name"], "symbol6": s["symbol6"], "latest": s["latest"]}
+        for s in stock_catalog()
+    ]
+
+
+@app.get("/api/stock-info")
+def api_stock_info(symbol: str = Query(...)):
+    check_ready()
+    row = rows(
+        "SELECT s.symbol, s.name, strftime(max(d.dt), '%Y-%m-%d') AS latest "
+        "FROM stocks_view s LEFT JOIN daily_bw_view d ON d.symbol=s.symbol "
+        "WHERE s.symbol=? GROUP BY s.symbol, s.name",
+        [symbol],
+    )
+    if not row:
+        raise HTTPException(404, "股票不存在")
+    return row[0]
+
+
+@app.get("/api/search")
+def api_search(q: str = Query("", description="六位代码或股票名称")):
+    check_ready()
+    key = normalize_search(q)
+    if not key:
+        return {"query": q, "normalized": key, "exact": None, "matches": []}
+    catalog = stock_catalog()
+    exact = find_stock(q)
+    code_hits = [s for s in catalog if normalize_search(s["code_key"]).startswith(key)][:30]
+    name_hits = [s for s in catalog if key in normalize_search(s["name_key"])][:30]
+    seen = set()
+    matches = []
+    for s in ([exact] if exact else []) + code_hits + name_hits:
+        if not s or s["symbol"] in seen:
+            continue
+        seen.add(s["symbol"])
+        matches.append({"symbol": s["symbol"], "name": s["name"], "symbol6": s["symbol6"], "latest": s["latest"]})
+    return {"query": q, "normalized": key, "exact": (
+        {"symbol": exact["symbol"], "name": exact["name"], "symbol6": exact["symbol6"], "latest": exact["latest"]}
+        if exact else None), "matches": matches}
+
+
+@app.get("/api/meta")
+def api_meta():
+    check_ready()
+    meta = json.loads((DATA / "meta.json").read_text(encoding="utf-8"))
+    meta["ma_list"] = list(MA_LIST)
+    if (DATA / "shape_meta.json").exists():
+        meta["shape"] = json.loads((DATA / "shape_meta.json").read_text(encoding="utf-8"))
+    return meta
+
+
+@app.get("/api/counts")
+def api_counts():
+    check_ready()
+    return rows("SELECT strftime(dt, '%Y-%m-%d') AS dt, cnt FROM daily_counts_view ORDER BY dt")
+
+
+@app.get("/api/day_hits")
+def api_day_hits(dt: str = Query(...)):
+    check_ready()
+    # 第六轮：按当日自由换手率(fhsl)降序；同值按 symbol 保证稳定
+    return rows(
+        "SELECT h.symbol, s.name, b.fhsl AS fhsl FROM day_hits_view h "
+        "LEFT JOIN stocks_view s USING (symbol) "
+        "LEFT JOIN daily_bw_view b ON b.symbol=h.symbol AND b.dt=CAST(h.dt AS DATE) "
+        "WHERE h.dt = CAST(? AS DATE) ORDER BY b.fhsl DESC NULLS LAST, h.symbol",
+        [dt],
+    )
+
+
+@app.get("/api/similar")
+def api_similar(dt: str = Query(...), symbol: str = Query(...)):
+    """形态相似股池：当日 + 指定股票，sim 降序；阈值在 build_shapes.py 中固化。"""
+    check_ready()
+    if not (DATA / "shape_pairs.parquet").exists():
+        raise HTTPException(503, "形态相似数据尚未生成，请先运行 build_shapes.py")
+    return rows(
+        "SELECT p.other AS symbol, s.name, p.sim, p.dist, b.fhsl "
+        "FROM shape_pairs_view p "
+        "LEFT JOIN stocks_view s ON s.symbol=p.other "
+        "LEFT JOIN daily_bw_view b ON b.symbol=p.other AND b.dt=CAST(p.dt AS DATE) "
+        "WHERE p.dt=? AND p.symbol=? ORDER BY p.sim DESC, p.other",
+        [dt, symbol],
+    )
+
+
+@app.get("/api/stock")
+def api_stock(
+    symbol: str = Query(...),
+    anchor: str = Query(..., description="D日 YYYY-MM-DD"),
+    adj: str = Query("backward", pattern="^(backward|forward)$"),
+    period: str = Query("day", pattern="^(day|week|month)$"),
+):
+    """K线 + 两副图 + 三层次亮暗分区。
+
+    日线返回全部日期（前端自行拖动窗口）；周/月线由日线按自然周/月聚合。
+    分区全历史有效：zone=2 亮区(cover)，zone=1 中亮(主升段首至段内最高价首次出现日)，zone=0 暗区。
+    该D日与鼠标位置只决定默认显示窗口与读数，不再截断分区。
+    """
+    check_ready()
+    table = "daily_bw_view" if adj == "backward" else "daily_fw_view"
+    ma_cols = ", ".join(f"ma{n}" for n in MA_LIST)
+    daily = rows(
+        f"""SELECT strftime(dt, '%Y-%m-%d') AS dt, open, high, low, close, volume, {ma_cols}
+            FROM {table} WHERE symbol = ? ORDER BY dt""",
+        [symbol],
+    )
+    ind = rows(
+        """SELECT strftime(dt, '%Y-%m-%d') AS dt, fhsl, fhsl_ma5, rank_n, rank_total,
+                  max20_gt50, cover, zone
+           FROM daily_bw_view WHERE symbol = ? ORDER BY dt""",
+        [symbol],
+    )
+    if not daily:
+        raise HTTPException(404, "股票不存在或无数据")
+    # 前复权数据存在少量 null OHLC（早期停牌/异常行）；图表不接受 null，按前值回填。
+    for r in daily:
+        for k in ("open", "high", "low", "close"):
+            if r[k] is None:
+                r[k] = r.get("_prev_" + k, r["close"] or 0)
+        for k in ("open", "high", "low", "close"):
+            r["_prev_" + k] = r[k]
+
+    anchor_pos = scalar(
+        "SELECT pos FROM daily_bw_view WHERE symbol = ? AND dt = CAST(? AS DATE)",
+        [symbol, anchor],
+    )
+    # pct 始终按后复权收盘价计算（用户口径：日/周/月 pct 均由后复权数据得出）
+    bw_close = {
+        r["dt"]: r["c"] for r in rows(
+            "SELECT strftime(dt,'%Y-%m-%d') AS dt, close AS c FROM daily_bw_view WHERE symbol = ? ORDER BY dt",
+            [symbol],
+        )
+    }
+    if anchor_pos is None:
+        raise HTTPException(404, "该日无该股票数据")
+
+    indicator_by_dt = {r["dt"]: r for r in ind}
+
+    def agg(period_key: str, d: str) -> str:
+        """自然周/月分组键；用组内最后交易日作为聚合K线的 time，确保是有效交易日。"""
+        if period_key == "day":
+            return d
+        dt = date.fromisoformat(d)
+        if period_key == "week":
+            monday = dt - timedelta(days=dt.weekday())
+            return monday.isoformat()
+        return f"{dt.year:04d}-{dt.month:02d}"
+
+    if period == "day":
+        bars = []
+        prev_bw: float | None = None
+        for r in daily:
+            ds = r["dt"]
+            bw_c = bw_close.get(ds)
+            pct = (bw_c / prev_bw - 1) * 100 if (bw_c and prev_bw) else None
+            prev_bw = bw_c or prev_bw
+            bar = {
+                "time": ds, "open": r["open"], "high": r["high"], "low": r["low"],
+                "close": r["close"], "volume": r["volume"],
+                "lit": bool(indicator_by_dt.get(ds, {}).get("cover")),
+                "zone": int(indicator_by_dt.get(ds, {}).get("zone") or 0),
+                "hit": bool(indicator_by_dt.get(ds, {}).get("max20_gt50")),
+                "pct": pct,
+            }
+            for n in MA_LIST:
+                bar[f"ma{n}"] = r[f"ma{n}"]
+            bars.append(bar)
+        secondary = [
+            {
+                "time": r["dt"], "fhsl": r["fhsl"], "fhsl_ma5": r["fhsl_ma5"],
+                "rank_n": r["rank_n"], "rank_total": r["rank_total"],
+            }
+            for r in ind
+        ]
+    else:
+        groups: dict[str, list[tuple[dict, dict]]] = {}
+        for d, i in zip(daily, ind):
+            key = agg(period, d["dt"])
+            groups.setdefault(key, []).append((d, i))
+        bars = []
+        prev_bw: float | None = None
+        for key in sorted(groups):
+            g = groups[key]
+            ds = [x[0] for x in g]
+            # 分区优先级：亮区(2) > 中亮(1) > 暗(0)；周/月内任一日达到即取最高级
+            zone = max(int(x[1].get("zone") or 0) for x in g)
+            # 周/月 pct 同样基于后复权收盘价（组内最后交易日）
+            bw_c = bw_close.get(ds[-1]["dt"])
+            pct = (bw_c / prev_bw - 1) * 100 if (bw_c and prev_bw) else None
+            prev_bw = bw_c or prev_bw
+            # 用组内最后交易日作 K 线 time，避免周一/月初非交易日被图表判为非法时间
+            bar = {
+                "time": ds[-1]["dt"], "group": key,
+                "open": ds[0]["open"], "high": max(x["high"] for x in ds),
+                "low": min(x["low"] for x in ds), "close": ds[-1]["close"],
+                "volume": sum(x["volume"] for x in ds),
+                "zone": zone,
+                "lit": zone == 2,
+                "hit": any(bool(x[1].get("max20_gt50")) for x in g),
+                "days": len(g),
+                "pct": pct,
+            }
+            for n in MA_LIST:
+                bar[f"ma{n}"] = ds[-1][f"ma{n}"]
+            bars.append(bar)
+        secondary = [
+            {
+                "time": g[-1][0]["dt"], "group": key,
+                "fhsl": sum(x[1]["fhsl"] or 0 for x in g) / len(g),
+                "fhsl_ma5": sum(x[1]["fhsl_ma5"] or 0 for x in g) / len(g),
+                "rank_n": min((x[1]["rank_n"] for x in g if x[1]["rank_n"] is not None), default=None),
+                "rank_total": max((x[1]["rank_total"] or 0) for x in g),
+            }
+            for key, g in sorted(groups.items())
+        ]
+
+    return {
+        "symbol": symbol, "anchor": anchor, "anchor_pos": anchor_pos,
+        "name": scalar("SELECT name FROM stocks_view WHERE symbol = ?", [symbol]),
+        "period": period, "adj": adj,
+        "ma_list": list(MA_LIST),
+        "bars": bars, "secondary": secondary,
+        "indicator": [
+            {"time": r["dt"], "rank_n": r["rank_n"], "rank_total": r["rank_total"],
+             "fhsl_ma5": r["fhsl_ma5"]}
+            for r in ind
+        ],
+        "meta": {
+            "total_days": len(daily),
+            "lit_days": sum(1 for r in ind if r["cover"]),
+            "mid_days": sum(1 for r in ind if r["zone"] == 1),
+            "hit_days": sum(1 for r in ind if r["max20_gt50"]),
+        },
+    }
+
+
+@app.get("/api/limitups")
+def api_limitups(symbol: str = Query(...), dt: str = Query(..., description="鼠标日期 YYYY-MM-DD")):
+    """近1/3/6月、1/2/3年涨停次数（涨停口径：前收×1.098，自然日窗口含当日）。"""
+    check_ready()
+    end = date.fromisoformat(dt)
+    windows = [("1m", 30), ("3m", 90), ("6m", 180), ("1y", 365), ("2y", 730), ("3y", 1095)]
+    out = {}
+    for key, days in windows:
+        start = (end - timedelta(days=days - 1)).isoformat()
+        out[key] = int(scalar(
+            "SELECT count(*) FROM limitup_view WHERE symbol=? AND is_limitup AND dt BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+            [symbol, start, dt],
+        ) or 0)
+    return {"symbol": symbol, "dt": dt, "counts": out}
+
+
+@app.get("/api/build/status")
+def api_build_status():
+    st = dict(BUILD_STATE)
+    st["has_increment"] = quantdb_has_increment()
+    return st
+
+
+@app.post("/api/build/refresh")
+def api_build_refresh():
+    """quantdb 增量更新：源分区无新/变文件时短路跳过；有变化才跑 build_data.py 重建。"""
+    if BUILD_STATE["running"]:
+        return JSONResponse({"ok": False, "message": "数据更新正在进行中"}, status_code=409)
+    # 增量短路：输出 Parquet 已存在且源目录无新/变文件 → 直接返回，不空跑全量重建
+    if (DATA / "daily_bw.parquet").exists() and not quantdb_has_increment():
+        return {"ok": True, "skipped": True, "message": "quantdb 数据已是最新（源分区无新增/变更），无需重建"}
+    BUILD_STATE.update({"running": True, "last_error": None, "started_at": date.today().isoformat(), "log": []})
+    script = str(PROJ / "build_data.py")
+
+    def run() -> None:
+        try:
+            cur = quantdb_scan()
+            env = dict(os.environ, GFX_SRC_QUANTDB=str(source_path("quantdb")))
+            p = subprocess.run(
+                [python_exe(), script], cwd=str(PROJ), env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=3600,
+            )
+            tail = (p.stdout + p.stderr).splitlines()[-80:]
+            BUILD_STATE["log"] = tail
+            if p.returncode != 0:
+                BUILD_STATE["last_ok"] = False
+                BUILD_STATE["last_error"] = "\n".join(tail[-8:])
+            else:
+                BUILD_STATE["last_ok"] = True
+                QUANTDB_STATE_FILE.write_text(json.dumps({
+                    **cur, "built_at": date.today().isoformat(),
+                }, ensure_ascii=False), encoding="utf-8")
+                global _con, _STOCK_CACHE
+                with BUILD_LOCK:
+                    if _con is not None:
+                        _con.close()
+                    _con = None
+                    _STOCK_CACHE = None
+        except Exception as exc:
+            BUILD_STATE["last_ok"] = False
+            BUILD_STATE["last_error"] = repr(exc)
+            BUILD_STATE["log"] = [repr(exc)]
+        finally:
+            BUILD_STATE["running"] = False
+            BUILD_STATE["finished_at"] = date.today().isoformat()
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "message": "数据更新已启动"}
+
+
+# ---------------- 数据源路径选择（设置页读写） ----------------
+@app.get("/api/sources")
+def api_sources_get():
+    cfg = load_sources()
+    return {k: {"current": v["current"], "options": v["options"], "exists": Path(v["current"]).exists()}
+            for k, v in cfg.items()}
+
+
+@app.post("/api/sources")
+def api_sources_set(payload: dict):
+    key = str(payload.get("key") or "")
+    path = str(payload.get("path") or "").strip()
+    if key not in _DEFAULT_SOURCES:
+        return JSONResponse({"ok": False, "message": "未知数据源项：" + key}, status_code=400)
+    if not path:
+        return JSONResponse({"ok": False, "message": "路径不能为空"}, status_code=400)
+    p = Path(path)
+    if not p.is_absolute():
+        return JSONResponse({"ok": False, "message": "请填写绝对路径"}, status_code=400)
+    cfg = load_sources()
+    cfg[key]["current"] = path
+    if path not in cfg[key]["options"]:
+        cfg[key]["options"].insert(0, path)
+    save_sources(cfg)
+    return {"ok": True, "key": key, "current": path, "exists": p.exists(),
+            "message": ("数据源已切换" + ("（路径有效）" if p.exists() else "（注意：路径不存在）"))}
+
+
+# ---------------- 龙虎榜 ----------------
+@app.get("/api/lhb/meta")
+def api_lhb_meta():
+    """龙虎榜数据状态：是否已构建、源文件数、是否有增量、日期范围。"""
+    return lhb_meta()
+
+
+@app.post("/api/lhb/refresh")
+def api_lhb_refresh():
+    """龙虎榜增量更新：仅当 lhb_data 有新/变文件时重建 parquet（不调用过时爬虫）。"""
+    with LHB_LOCK:
+        if LHB_STATE["running"]:
+            return JSONResponse({"ok": False, "message": "龙虎榜更新正在进行中"}, status_code=409)
+        # 增量短路：源目录无新/变文件且 parquet 已构建时，直接返回，不空跑全量重建
+        if LHB_PARQUET.exists() and not lhb_has_increment():
+            return {"ok": True, "skipped": True, "message": "龙虎榜数据已是最新，无新增文件，无需重建"}
+        LHB_STATE.update({"running": True, "last_error": None, "log": [], "finished_at": None})
+
+    def run() -> None:
+        try:
+            cur = lhb_scan()
+            if cur["files"] == 0:
+                raise RuntimeError("龙虎榜源目录无按日 JSON")
+            env = dict(os.environ, GFX_SRC_LHB=str(source_path("lhb")))
+            p = subprocess.run(
+                [python_exe(), str(PROJ / "build_lhb.py")], cwd=str(PROJ), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600,
+            )
+            tail = (p.stdout + p.stderr).splitlines()[-40:]
+            LHB_STATE["log"] = tail
+            if p.returncode != 0:
+                LHB_STATE["last_ok"] = False
+                LHB_STATE["last_error"] = "\n".join(tail[-8:])
+            else:
+                LHB_STATE["last_ok"] = True
+                # 记录本次构建时的目录指纹，作为下次增量判断基线
+                LHB_STATE_FILE.write_text(json.dumps({
+                    **cur, "built_at": date.today().isoformat(),
+                }, ensure_ascii=False), encoding="utf-8")
+                global _con
+                with BUILD_LOCK:
+                    if _con is not None:
+                        _con.close()
+                    _con = None
+        except Exception as exc:
+            LHB_STATE["last_ok"] = False
+            LHB_STATE["last_error"] = repr(exc)
+            LHB_STATE["log"] = [repr(exc)]
+        finally:
+            LHB_STATE["running"] = False
+            LHB_STATE["finished_at"] = date.today().isoformat()
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "message": "龙虎榜增量更新已启动"}
+
+
+@app.get("/api/lhb/status")
+def api_lhb_status():
+    """龙虎榜增量更新进度（供设置弹窗轮询）。"""
+    cur = lhb_scan()
+    prev = lhb_load_state()
+    with LHB_LOCK:
+        st = dict(LHB_STATE)
+    st["log"] = list(st.get("log") or [])[-3:]
+    st["built"] = LHB_PARQUET.exists()
+    st["source_files"] = cur["files"]
+    st["has_increment"] = lhb_has_increment()
+    st["last_build"] = prev.get("built_at")
+    return st
+
+
+@app.get("/api/lhb/day")
+def api_lhb_day(dt: str = Query(...)):
+    """某交易日全部龙虎榜记录的精简版（code/name/chg/net），用于股票池圈字标注。"""
+    with DB_LOCK:
+        c = con()
+        try:
+            has = c.execute("SELECT count(*) FROM information_schema.views WHERE table_name='lhb_view'").fetchone()[0]
+        except Exception:
+            has = 0
+        if not has:
+            return {"dt": dt, "codes": []}
+        rc = c.execute("SELECT code FROM lhb_view WHERE day=CAST(? AS DATE)", [dt]).fetchall()
+    return {"dt": dt, "codes": [r[0] for r in rc]}
+
+
+@app.get("/api/lhb/days")
+def api_lhb_days(symbol: str = Query(...)):
+    """某股票全部上榜日期（YYYY-MM-DD），用于 K 线龙虎榜标注。"""
+    code = (symbol or "").split(".")[0][:6]
+    with DB_LOCK:
+        c = con()
+        try:
+            has = c.execute("SELECT count(*) FROM information_schema.views WHERE table_name='lhb_view'").fetchone()[0]
+        except Exception:
+            has = 0
+        if not has:
+            return {"symbol": symbol, "days": []}
+        rows_ = c.execute(
+            "SELECT DISTINCT strftime(day,'%Y-%m-%d') AS d FROM lhb_view WHERE code=? ORDER BY d",
+            [code],
+        ).fetchall()
+    return {"symbol": symbol, "days": [r[0] for r in rows_]}
+
+
+@app.get("/api/lhb/stock")
+def api_lhb_stock(symbol: str = Query(...), dt: str = Query(...)):
+    """某股某日龙虎榜交易详情；symbol 形如 002194.SZ，按 6 位代码匹配。"""
+    code = (symbol or "").split(".")[0][:6]
+    with DB_LOCK:
+        c = con()
+        try:
+            has = c.execute("SELECT count(*) FROM information_schema.views WHERE table_name='lhb_view'").fetchone()[0]
+        except Exception:
+            has = 0
+        if not has:
+            return {"symbol": symbol, "dt": dt, "hit": False}
+        row = c.execute(
+            """SELECT code,name,chg,net,buy,sell,turn,reason,span,buy_seats,sell_seats
+               FROM lhb_view WHERE day=CAST(? AS DATE) AND code=? LIMIT 1""",
+            [dt, code],
+        ).fetchone()
+    if not row:
+        return {"symbol": symbol, "dt": dt, "hit": False}
+    keys = ["code", "name", "chg", "net", "buy", "sell", "turn", "reason", "span", "buy_seats", "sell_seats"]
+    d = dict(zip(keys, row))
+    # 席位游资名归一化：兼容新旧库。每条席位保证返回 yz_name（以 g 非空为准，其次取已有 yz_name）。
+    for k in ("buy_seats", "sell_seats"):
+        try:
+            arr = json.loads(d.get(k) or "[]")
+        except Exception:
+            arr = []
+        if isinstance(arr, list):
+            for s in arr:
+                if not isinstance(s, dict):
+                    continue
+                g = s.get("g")
+                yz_name = str(g).strip() if g is not None and str(g).strip() else str(s.get("yz_name") or "").strip()
+                s["yz_name"] = yz_name
+            d[k] = arr
+    d["hit"] = True
+    d["symbol"] = symbol
+    d["dt"] = dt
+    return d
+
+
+# ---------------- 总龙头（mainline）----------------
+# 增量判断口径：mainline_data 按月聚合，只有「最后一个月文件」会被逐日追加重写。
+# 因此只依据最后一个月文件的 mtime/size 是否变化（或出现更晚月份）决定是否需要重建。
+MAINLINE_SRC = PROJ.parent / "mainline-scraper" / "mainline_data"
+MAINLINE_PARQUET = DATA / "mainline.parquet"
+MAINLINE_STATE_FILE = DATA / "mainline_state.json"
+MAINLINE_LOCK = threading.Lock()
+MAINLINE_STATE: dict = {"running": False, "last_ok": None, "last_error": None, "log": [], "finished_at": None}
+
+
+def mainline_scan() -> dict:
+    """扫描按月 JSON，返回月份指纹与最后一个月文件的 mtime/size。"""
+    src = source_path("mainline")
+    if not src.exists():
+        return {"months": 0, "last_month": None, "last_mtime": 0.0, "last_size": 0, "path": str(src)}
+    files = {}
+    for fp in src.glob("????-??.json"):
+        try:
+            st = fp.stat()
+            files[fp.stem] = {"mtime": st.st_mtime, "size": st.st_size}
+        except OSError:
+            pass
+    last_month = max(files) if files else None
+    last = files.get(last_month, {}) if last_month else {}
+    return {"months": len(files), "last_month": last_month,
+            "last_mtime": last.get("mtime", 0.0), "last_size": last.get("size", 0),
+            "path": str(src)}
+
+
+def mainline_load_state() -> dict:
+    try:
+        return json.loads(MAINLINE_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def mainline_has_increment() -> bool:
+    """仅当最后一个月文件有增量（mtime/size 变化或出现更晚月份）时返回 True。"""
+    cur = mainline_scan()
+    prev = mainline_load_state()
+    if not MAINLINE_PARQUET.exists():
+        return cur["months"] > 0
+    if not prev:
+        return cur["months"] > 0
+    # 路径切换视为新源，强制重建
+    if prev.get("path") and cur.get("path") and prev["path"] != cur["path"]:
+        return True
+    # 出现更晚月份，或最后一个月的文件指纹变化 → 有增量
+    if cur["last_month"] != prev.get("last_month"):
+        return True
+    return (abs(cur["last_mtime"] - prev.get("last_mtime", 0)) > 1e-6 or
+            cur["last_size"] != prev.get("last_size"))
+
+
+def mainline_meta() -> dict:
+    prev = mainline_load_state()
+    cur = mainline_scan()
+    built = MAINLINE_PARQUET.exists()
+    info = {"built": built, "months": cur["months"], "last_source_month": cur["last_month"],
+            "last_build": prev.get("built_at"), "has_increment": mainline_has_increment()}
+    if built:
+        try:
+            with DB_LOCK:
+                c = con()
+                info["rows"] = c.execute("SELECT count(*) FROM mainline_view").fetchone()[0]
+                rng = c.execute("SELECT min(day), max(day) FROM mainline_view").fetchone()
+                info["date_min"] = str(rng[0]) if rng[0] else None
+                info["date_max"] = str(rng[1]) if rng[1] else None
+        except Exception:
+            pass
+    return info
+
+
+@app.get("/api/mainline/meta")
+def api_mainline_meta():
+    """总龙头数据状态：是否已构建、月份、是否有增量、日期范围。"""
+    return mainline_meta()
+
+
+@app.post("/api/mainline/refresh")
+def api_mainline_refresh():
+    """总龙头增量更新：仅当最后一个月文件有新/变时重建 parquet。"""
+    with MAINLINE_LOCK:
+        if MAINLINE_STATE["running"]:
+            return JSONResponse({"ok": False, "message": "总龙头更新正在进行中"}, status_code=409)
+        if MAINLINE_PARQUET.exists() and not mainline_has_increment():
+            return {"ok": True, "skipped": True, "message": "总龙头数据已是最新（最后一个月无增量），无需重建"}
+        MAINLINE_STATE.update({"running": True, "last_error": None, "log": [], "finished_at": None})
+
+    def run() -> None:
+        try:
+            cur = mainline_scan()
+            if cur["months"] == 0:
+                raise RuntimeError("总龙头源目录无按月 JSON")
+            env = dict(os.environ, GFX_SRC_MAINLINE=str(source_path("mainline")))
+            p = subprocess.run(
+                [python_exe(), str(PROJ / "build_mainline.py")], cwd=str(PROJ), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600,
+            )
+            tail = (p.stdout + p.stderr).splitlines()[-40:]
+            MAINLINE_STATE["log"] = tail
+            if p.returncode != 0:
+                MAINLINE_STATE["last_ok"] = False
+                MAINLINE_STATE["last_error"] = "\n".join(tail[-8:])
+            else:
+                MAINLINE_STATE["last_ok"] = True
+                global _con
+                with BUILD_LOCK:
+                    if _con is not None:
+                        _con.close()
+                    _con = None
+        except Exception as exc:
+            MAINLINE_STATE["last_ok"] = False
+            MAINLINE_STATE["last_error"] = repr(exc)
+            MAINLINE_STATE["log"] = [repr(exc)]
+        finally:
+            MAINLINE_STATE["running"] = False
+            MAINLINE_STATE["finished_at"] = date.today().isoformat()
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "message": "总龙头增量更新已启动"}
+
+
+@app.get("/api/mainline/status")
+def api_mainline_status():
+    cur = mainline_scan()
+    prev = mainline_load_state()
+    with MAINLINE_LOCK:
+        st = dict(MAINLINE_STATE)
+    st["log"] = list(st.get("log") or [])[-3:]
+    st["built"] = MAINLINE_PARQUET.exists()
+    st["months"] = cur["months"]
+    st["last_source_month"] = cur["last_month"]
+    st["has_increment"] = mainline_has_increment()
+    st["last_build"] = prev.get("built_at")
+    return st
+
+
+@app.get("/api/mainline/day")
+def api_mainline_day(dt: str = Query(...)):
+    """某日总龙头/情绪数据：emotion/temperature + 总龙头名称（用于页面标注）。"""
+    with DB_LOCK:
+        c = con()
+        try:
+            has = c.execute("SELECT count(*) FROM information_schema.views WHERE table_name='mainline_view'").fetchone()[0]
+        except Exception:
+            has = 0
+        if not has:
+            return {"dt": dt, "hit": False}
+        row = c.execute(
+            """SELECT emotion, temperature, leader_name, leader_code, leader_raw, leader_boards
+               FROM mainline_view WHERE day=CAST(? AS DATE) LIMIT 1""", [dt],
+        ).fetchone()
+    if not row:
+        return {"dt": dt, "hit": False}
+    leader_name = row[2] or ""
+    # 源数据的 overall_leader.code 恒为 null；按名称归一化匹配股票代码，供前端置顶/点击。
+    symbol = None
+    if leader_name:
+        key = normalize_search(leader_name)
+        for s in rows("SELECT symbol, name FROM stocks_view"):
+            if normalize_search(s["name"] or "") == key:
+                symbol = s["symbol"]
+                break
+    return {"dt": dt, "hit": True, "emotion": row[0], "temperature": row[1],
+            "leader_name": leader_name, "leader_code": row[3], "leader_raw": row[4],
+            "leader_boards": row[5], "leader_symbol": symbol}
+
+
+@app.get("/api/limitup")
+def api_limitup(symbol: str = Query(...), dt: str = Query(..., description="鼠标日期 YYYY-MM-DD")):
+    """涨停基因：以 dt 为截止日，统计近1/3/6月、1/2/3年涨停次数（涨停口径：前收×1.098，自然日含当日）。"""
+    check_ready()
+    windows = [("m1", 30), ("m3", 90), ("m6", 180), ("y1", 365), ("y2", 730), ("y3", 1095)]
+    end = date.fromisoformat(dt)
+    result = {"symbol": symbol, "dt": dt}
+    for key, days in windows:
+        start = end - timedelta(days=days - 1)
+        result[key] = scalar(
+            "SELECT count(*) FROM limitup_view WHERE symbol = ? AND dt BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) AND is_limitup",
+            [symbol, start.isoformat(), end.isoformat()],
+        ) or 0
+    return result
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "data_ready": (DATA / "daily_bw.parquet").exists()}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")

@@ -1,0 +1,33 @@
+/* 全局设置组件：三页共用，左下角常驻入口 + 弹窗 */
+.gset-fab { position:fixed; left:22px; bottom:20px; width:42px; height:42px; border-radius:50%;
+  border:1px solid var(--card-border, var(--line)); background:var(--panel); color:var(--accent);
+  font-size:19px; cursor:pointer; box-shadow:0 6px 22px #0008; z-index:70; }
+.gset-fab:hover { border-color:var(--accent); }
+.gset-mask { display:none; position:fixed; inset:0; z-index:80; background:#000a;
+  align-items:flex-end; justify-content:flex-start; padding:0 0 74px 20px; }
+.gset-mask.show { display:flex; }
+.gset-modal { width:min(560px,92vw); max-height:78vh; overflow:auto; background:var(--panel);
+  border:1px solid var(--accent); border-radius:12px; padding:20px 22px; box-shadow:0 18px 60px #000c; }
+.gset-modal h2 { margin:0 0 6px; font-size:17px; color:var(--txt); }
+.gset-modal .sub { font-size:11px; color:var(--dim); margin-bottom:14px; }
+.gset-module { border-top:1px solid var(--line); padding:12px 0; }
+.gset-module h3 { margin:0 0 8px; font-size:13px; color:var(--accent); font-weight:600; }
+.gset-themes { display:flex; gap:8px; flex-wrap:wrap; }
+.gset-themes button { border:1px solid var(--line); background:transparent; color:var(--txt);
+  border-radius:6px; padding:7px 12px; cursor:pointer; font-size:12px; }
+.gset-themes button.sel { border-color:var(--accent); color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.gset-row { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; padding:5px 0; }
+.gset-row select { background:var(--select-bg, var(--panel)); color:var(--txt); border:1px solid var(--line);
+  border-radius:5px; padding:5px 8px; font-size:12px; }
+.gset-path-row { display:flex; align-items:center; gap:10px; font-size:11px; color:var(--dim);
+  padding:2px 0 8px 4px; }
+.gset-path-row > span { flex:0 0 auto; opacity:.85; }
+.gset-path { flex:1 1 auto; min-width:0; max-width:100%; background:var(--select-bg, var(--panel));
+  color:var(--txt); border:1px solid var(--line); border-radius:5px; padding:4px 6px; font-size:11px;
+  text-overflow:ellipsis; }
+.gset-row label.chk { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.gset-row input[type=checkbox] { width:15px; height:15px; accent-color:var(--accent); cursor:pointer; }
+.gset-act { background:var(--accent); color:#05121f; border:0; border-radius:6px; padding:7px 12px; cursor:pointer; font-size:12px; }
+.gset-act:disabled { opacity:.5; cursor:wait; }
+.gset-msg { font-size:11px; color:var(--accent); white-space:pre-wrap; margin-top:8px; min-height:15px; }
+.gset-about { font-size:12px; color:var(--dim); line-height:1.7; }

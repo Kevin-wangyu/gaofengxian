@@ -1,0 +1,57 @@
+/* 全局主题变量：一次定义，三页共用。data-theme / light-mode 由 theme.js 在页面加载时从 localStorage 应用。 */
+:root {
+  /* 蓝黑深海（默认） */
+  --bg:#0b0e14; --panel:#111722; --line:#222b3a; --cyan:#26c6da; --accent:#26c6da;
+  --txt:#d9e2ec; --dim:#718096;
+  --page-bg:radial-gradient(1200px 620px at 68% -8%,#0b2c52 0%,#030913 62%);
+  --card:rgba(12,40,74,.6); --card-border:#123356;
+  --chart-bg:#0b0e14; --chart-grid:#182231; --chart-cross:#3a5a7a; --chart-cross-label:#1e3a5f; --chart-border:#222b3a;
+  --header-bg:#0d1119; --pool-bg:#0d1119; --readout-bg:#0d1522dd; --right-bg:#070e19;
+  --limitup-bg:#0d1522; --select-bg:#16202e; --ma-pop-bg:#121a27; --pill-bg:#123047;
+}
+:root[data-theme="blue-black"] { /* 使用上面的默认值 */ }
+:root[data-theme="silver"] {
+  --bg:#e8ecef; --panel:#f4f6f8; --line:#b8c2cc; --cyan:#5a6b7b; --accent:#5a6b7b;
+  --txt:#222b33; --dim:#6b7785;
+  --page-bg:linear-gradient(160deg,#eceff2,#d8dee4);
+  --card:#ffffff; --card-border:#b8c2cc;
+  --chart-bg:#f4f6f8; --chart-grid:#d8dee4; --chart-cross:#8a97a4; --chart-cross-label:#c9d2da; --chart-border:#b8c2cc;
+  --header-bg:#eef1f4; --pool-bg:#f7f9fa; --readout-bg:#ffffffee; --right-bg:#f0f3f5;
+  --limitup-bg:#f4f6f8; --select-bg:#e4e9ee; --ma-pop-bg:#ffffff; --pill-bg:#d8dee4;
+}
+:root[data-theme="black-gold"] {
+  --bg:#080702; --panel:#131006; --line:#4a3c17; --cyan:#d4af37; --accent:#d4af37;
+  --txt:#f3ead2; --dim:#9c8a5a;
+  --page-bg:radial-gradient(1200px 620px at 68% -8%,#2a2109 0%,#080702 62%);
+  --card:rgba(50,40,14,.6); --card-border:#4a3c17;
+  --chart-bg:#080702; --chart-grid:#2a2109; --chart-cross:#7a6220; --chart-cross-label:#3d3110; --chart-border:#4a3c17;
+  --header-bg:#131006; --pool-bg:#100d05; --readout-bg:#131006e6; --right-bg:#080702;
+  --limitup-bg:#131006; --select-bg:#1e1809; --ma-pop-bg:#1e1809; --pill-bg:#2a2109;
+}
+:root[data-theme="cyber"] {
+  --bg:#07020f; --panel:#130a24; --line:#5b1e8a; --cyan:#ff2bd6; --accent:#ff2bd6;
+  --txt:#f5e6ff; --dim:#a878c8;
+  --page-bg:radial-gradient(1200px 620px at 68% -8%,#33105a 0%,#07020f 62%);
+  --card:rgba(43,12,74,.62); --card-border:#5b1e8a;
+  --chart-bg:#07020f; --chart-grid:#26103f; --chart-cross:#7a2fa0; --chart-cross-label:#3d1259; --chart-border:#5b1e8a;
+  --header-bg:#130a24; --pool-bg:#0f061c; --readout-bg:#130a24e6; --right-bg:#07020f;
+  --limitup-bg:#130a24; --select-bg:#1e0b33; --ma-pop-bg:#1e0b33; --pill-bg:#33105a;
+}
+:root[data-theme="pure"] {
+  --bg:#f5f7fa; --panel:#ffffff; --line:#d3dae3; --cyan:#1f6feb; --accent:#1f6feb;
+  --txt:#1a2433; --dim:#61708a;
+  --page-bg:#f5f7fa;
+  --card:#ffffff; --card-border:#d3dae3;
+  --chart-bg:#ffffff; --chart-grid:#e2e8f0; --chart-cross:#94a3b8; --chart-cross-label:#dbeafe; --chart-border:#cbd5e1;
+  --header-bg:#ffffff; --pool-bg:#f7f9fc; --readout-bg:#ffffffee; --right-bg:#ffffff;
+  --limitup-bg:#f5f7fa; --select-bg:#eef2f7; --ma-pop-bg:#ffffff; --pill-bg:#dbeafe;
+}
+/* 亮暗模式覆盖层：比主题设置更高优先级（同特异性、后写覆盖）。accent 保留主题选择。 */
+:root.light-mode {
+  --bg:#eef2f7; --panel:#ffffff; --line:#c9d4e2; --txt:#1a2433; --dim:#5b6b82;
+  --page-bg:linear-gradient(160deg,#eef3f8,#ffffff);
+  --card:#ffffff; --card-border:#c9d4e2;
+  --chart-bg:#ffffff; --chart-grid:#e2e8f0; --chart-cross:#94a3b8; --chart-cross-label:#dbeafe; --chart-border:#cbd5e1;
+  --header-bg:#f5f7fa; --pool-bg:#f7f9fc; --readout-bg:#ffffffee; --right-bg:#ffffff;
+  --limitup-bg:#f5f7fa; --select-bg:#eef2f7; --ma-pop-bg:#ffffff; --pill-bg:#dbeafe;
+}

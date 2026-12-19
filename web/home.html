@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投研可视化系统</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+<script src="/theme.js"></script>
+<script src="/settings.js"></script>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; color:var(--txt); background:var(--page-bg);
+    font-family:'Segoe UI','Microsoft YaHei',sans-serif; transition:background .25s,color .25s; }
+  .topbar { padding:18px 26px; display:flex; justify-content:flex-end; font-size:12px; color:var(--dim); }
+  .hero { min-height:calc(100vh - 150px); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:24px 16px 60px; }
+  .brand { font-size:34px; letter-spacing:5px; color:var(--txt); margin-bottom:6px; text-shadow:0 0 28px color-mix(in srgb,var(--accent) 45%,transparent); }
+  .brand b { color:var(--accent); }
+  .subtitle { font-size:12px; letter-spacing:3px; color:var(--dim); margin-bottom:34px; }
+  .searchbox { display:flex; width:min(680px,92vw); background:var(--panel); border:1px solid var(--card-border);
+    border-radius:40px; padding:7px 8px 7px 22px; box-shadow:0 12px 46px #0007, 0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent); align-items:center; }
+  .searchbox:focus-within { border-color:var(--accent); box-shadow:0 12px 46px #0008, 0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent); }
+  .searchbox input { flex:1; min-width:0; height:42px; border:0; outline:0; background:transparent; color:var(--txt); font-size:16px; letter-spacing:.5px; }
+  .searchbox input::placeholder { color:var(--dim); }
+  .searchbox button { border:0; border-radius:30px; padding:11px 24px; cursor:pointer; font-size:14px; font-weight:600;
+    background:var(--accent); color:#05121f; white-space:nowrap; }
+  .searchbox button:hover { filter:brightness(1.12); }
+  .hint { font-size:11px; color:var(--dim); margin-top:12px; min-height:16px; }
+  .hint.error { color:#ff6b6b; }
+  .suggest { width:min(680px,92vw); margin:6px auto 0; background:var(--panel); border:1px solid var(--card-border); border-radius:12px;
+    display:none; overflow:hidden; box-shadow:0 14px 40px #0008; }
+  .suggest.show { display:block; }
+  .suggest div { padding:9px 18px; font-size:13px; cursor:pointer; display:flex; gap:14px; }
+  .suggest div:hover { background:color-mix(in srgb,var(--accent) 14%,transparent); }
+  .suggest .code { font-family:Consolas,monospace; color:var(--accent); }
+  .boxes { width:min(820px,94vw); margin:42px auto 0; display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+  .fbox { background:var(--card); border:1px solid var(--card-border); border-radius:14px; padding:20px 18px;
+    cursor:pointer; min-height:112px; transition:transform .16s,border-color .16s,box-shadow .16s; display:flex; flex-direction:column; gap:8px; }
+  .fbox:hover { transform:translateY(-3px); border-color:var(--accent); box-shadow:0 12px 32px #0007; }
+  .fbox .icon { font-size:22px; color:var(--accent); }
+  .fbox .title { font-size:15px; color:var(--txt); font-weight:600; }
+  .fbox .desc { font-size:11px; color:var(--dim); line-height:1.5; }
+  .fbox.primary { grid-column:span 1; border-color:color-mix(in srgb,var(--accent) 55%,transparent); }
+  @media (max-width:620px){ .boxes{grid-template-columns:1fr} .brand{font-size:26px} }
+</style>
+</head>
+<body>
+<div class="topbar"><span id="meta-line">数据加载中…</span></div>
+<div class="hero">
+  <div class="brand">投研<b>可视化</b></div>
+  <div class="subtitle">GAOFENGXIAN · 主板研究终端</div>
+  <form class="searchbox" id="search-form" autocomplete="off">
+    <input id="q" placeholder="输入六位股票代码或股票名称，如 000001 / 平安银行 / 万 科Ａ" autofocus>
+    <button type="submit">查 询</button>
+  </form>
+  <div class="hint" id="hint">支持去除空格与特殊符号后的名称查询：如“万科A”“*ST美丽”</div>
+  <div class="suggest" id="suggest"></div>
+  <div class="boxes">
+    <div class="fbox primary" id="box-analysis">
+      <div class="icon">📈</div>
+      <div class="title">高收益分析</div>
+      <div class="desc">按 D 日查看未来20日最大涨幅&gt;50% 的主板股票数量走势</div>
+    </div>
+    <div class="fbox" id="box-stock">
+      <div class="icon">🔍</div>
+      <div class="title">个股查询</div>
+      <div class="desc">用代码或名称直达个股 K 线、换手率与排名副图</div>
+    </div>
+    <div class="fbox" id="box-about">
+      <div class="icon">🧭</div>
+      <div class="title">数据口径</div>
+      <div class="desc">后复权研究 · 前复权切换 · 自由换手率 fHSL</div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let metaCache=null, suggestTimer=null;
+
+function goDetail(symbol,name){
+  if(!symbol){ $('hint').textContent='未找到匹配的股票'; $('hint').classList.add('error'); return; }
+  location.href=`/detail?symbol=${encodeURIComponent(symbol)}&single=1`;
+}
+$('box-analysis').onclick=()=>location.href='/analysis';
+$('box-stock').onclick=()=>$('q').focus();
+$('box-about').onclick=()=>window.GSettings && GSettings.open();
+
+$('search-form').onsubmit=async e=>{
+  e.preventDefault();
+  const q=$('q').value;
+  $('hint').textContent='查询中…'; $('hint').classList.remove('error');
+  try{
+    const r=await fetch(`/api/search?q=${encodeURIComponent(q)}`).then(x=>x.json());
+    if(r.exact){ goDetail(r.exact.symbol,r.exact.name); return; }
+    if(r.matches.length===1){ goDetail(r.matches[0].symbol,r.matches[0].name); return; }
+    $('hint').textContent=r.matches.length?`匹配 ${r.matches.length} 只，请在下方选择`:'未找到匹配的股票';
+    if(r.matches.length) showSuggest(r.matches);
+  }catch(err){ $('hint').textContent='查询失败：'+err.message; $('hint').classList.add('error'); }
+};
+function showSuggest(list){
+  const box=$('suggest');
+  box.innerHTML=list.map(s=>`<div data-sym="${s.symbol}"><span class="code">${s.symbol6}</span><span>${s.name||''}</span></div>`).join('');
+  box.classList.add('show');
+  box.querySelectorAll('div[data-sym]').forEach(d=>d.onclick=()=>goDetail(d.dataset.sym));
+}
+$('q').oninput=()=>{
+  clearTimeout(suggestTimer);
+  $('hint').classList.remove('error');
+  const q=$('q').value.trim();
+  if(q.length<2){ $('suggest').classList.remove('show'); return; }
+  suggestTimer=setTimeout(async()=>{
+    try{
+      const r=await fetch(`/api/search?q=${encodeURIComponent(q)}`).then(x=>x.json());
+      if(!r.matches.length){ $('suggest').classList.remove('show'); return; }
+      showSuggest(r.matches.slice(0,8));
+    }catch(e){}
+  },180);
+};
+document.addEventListener('click',e=>{ if(!e.target.closest('.searchbox')&&!e.target.closest('#suggest')) $('suggest').classList.remove('show'); });
+
+async function loadMeta(){
+  try{ metaCache=await fetch('/api/meta').then(r=>r.json());
+    $('meta-line').textContent=`主板 ${metaCache.stocks} 只 · ${metaCache.date_min} ~ ${metaCache.date_max}`;
+  }catch(e){ $('meta-line').textContent='数据加载失败'; }
+}
+loadMeta();
+</script>
+</body>
+</html>
