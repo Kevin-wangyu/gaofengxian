@@ -1,0 +1,179 @@
+# 投研可视化系统（主板 · max20_gt50）
+
+高科技蓝黑深海风格交互式投研看板。新首页为简洁搜索页（`/`）：六位代码或股票名称直达个股详情；功能盒首项进入「高收益分析」（`/analysis`，按两年一段展示 2016–2026 全市场 `max20_gt50` 股票数量曲线）；左下角设置提供主题风格、亮暗模式、数据更新、关于四模块。点击分析图某交易日进入详情（`/detail?dt=...`），查看当日股票池、TradingView 风格 K 线、可勾选的 5/10/20/30/60/120/250 日均线、前后复权切换、日/周/月切换、红涨绿跌三档亮暗覆盖，以及自由换手率与当日 5 日均换手率市场排名。搜索直达走单股态（`/detail?symbol=...&single=1`）：股池仅含该股，隐藏两股对比，其余展示/交互/数据口径与 D 日模式一致。
+
+## 目录结构
+
+```text
+projects/gaofengxian/
+├── build_data.py             # DuckDB → Parquet 数据整理脚本
+├── build_shapes.py           # 形态相似股特征 + 相似股对预计算（numpy 向量化）
+├── app.py                    # FastAPI 后端、搜索接口与静态页面路由
+├── verify_round2.py          # 第二轮口径/接口回归脚本
+├── web/
+│   ├── home.html             # 新首页：简洁搜索 + 功能盒 + 左下设置
+│   ├── index.html            # 高收益分析：全景折线图（5行 × 2年）
+│   ├── detail.html           # 个股详情：股票池 + K线 + 两副图（含 single=1 单股态）
+│   └── vendor/               # 本地前端库（离线可用）
+│       ├── echarts.min.js
+│       └── lightweight-charts.min.js
+├── data/                     # Parquet 后端数据库（运行 build_data.py 生成）
+│   ├── daily_bw.parquet      # 后复权日线 + 指标（主表）
+│   ├── daily_fw.parquet      # 前复权日线 + 均线
+│   ├── stocks.parquet        # 主板股票清单
+│   ├── daily_counts.parquet
+│   ├── day_hits.parquet
+│   ├── limitup_days.parquet   # 未复权逐日涨停标记（涨停基因）
+│   ├── shape_feats.parquet    # 形态特征（第五/六轮：两股对比）
+│   ├── shape_pairs.parquet    # 形态相似股对（sim≥0.8，每来源每日 top50）
+│   ├── shape_meta.json        # 形态阈值/scale/定义
+│   ├── meta.json
+│   └── build.duckdb
+├── docs/CALIBER.md             # 数据口径与交互规则说明
+├── artifacts/                # 浏览器验收截图（含第三轮亮暗/筹码回归）
+└── README.md
+```
+
+## 数据与口径（已按用户拍板实现）
+
+| 项 | 口径 |
+| --- | --- |
+| 股票范围 | 仅主板（代码前缀 000/001/002/003/600/601/603/605），保留 ST 和退市股；退市股退市前参与排名，退市后自然无行情不参与 |
+| 研究/展示价格 | 后复权（`1_kline_data/daily_backward`）；前复权（`daily_forward`）仅用于 K 线复权切换展示 |
+| 均线 | 5/10/20/30/60/120/250 日均线；前后复权各自按各自收盘价计算。日线默认 5/10/20/60/120/250，周线默认 5/10/20/30/60，月线默认 5/10/20/30；三周期勾选配置独立，写入 localStorage 键 `gfx_ma_cfg_v1`，刷新后保留 |
+| 日/周/月 pct | 由后复权数据计算（相邻周期最后交易日收盘价环比）；即使切换到前复权 K 线，pct 仍取后复权口径 |
+| max20_gt50 | `max(high[t+1..t+20]) / close[t] - 1 > 50%`，窗口不含当日，且必须有满 20 个未来交易日 |
+| 自由换手率（逐日重算） | `volume / 自由流通股本(FreeLtgb) × 100`；快照中缺失的退市股用 `capital.free_float_shares` 最新值补齐 |
+| 5日均自由换手率 | 含当日过去 5 个交易日均值 |
+| 排名 Total | 当日主板有效样本数（上市满 5 日且 5 日均自由换手率有效），按上市日期提前计算保存 |
+| 亮色覆盖 | 满足 max20_gt50 的日期按交易日间隔 ≤10 合并成段；段内 `zone=2` 为亮区。段首到该段最高 high 首次出现日为 `zone=1` 中亮（主升），其余为 `zone=0` 暗区；亮区优先级高于中亮。D 日前后均按此规则显示，不再只显示 D 日之后 |
+| K线颜色 | 红涨绿跌，覆盖一字/T字涨跌停；按 pct 判方向。三档（第三轮已拉开对比）：亮区 `#ff1f2d/#00ff9d`，中亮 `#7d3630/#2b6b52`，暗区 `#381d1e/#102a22`；亮区优先于中亮 |
+| 周/月线 | 由后复权日线按自然周/自然月聚合；zone 取组内最高级（2 > 1 > 0），亮暗与日线覆盖日期一致 |
+| 右侧读数 | 主图均线和两个副图的数值跟随鼠标十字光标所在日期；初次加载定位到默认窗口最右侧有效日期，鼠标离开回退到最后有效日期，不空白 |
+| 筹码分布 | 界面2右侧通达信近似筹码：200 bin 微分三角形成本分布 + 自由换手率衰减，蓝底轨道、当日 close 以下红色获利筹码、黄色 50% 线、青/紫 70%/90% 区间线，随鼠标日期刷新；**筹码图为独立列，不覆盖 K 线右侧价格坐标**。独立侧栏显示 70%/90% 集中度（(高-低)/(高+低)），可展开/收起 |
+| 涨停基因 | 未复权日线自算涨停：主板统一 10%，`close >= round(前收×1.098,2)−0.01` 且成交量>0；ST 历史状态不可得按 10% 统一处理。侧栏显示以鼠标日期为截止日的近 1/3/6 月、1/2/3 年涨停次数（自然日含当日，分别 30/90/180/365/730/1095 天）；数据与口径公开在 UI 和 `docs/CALIBER.md` |
+| 排名分位 | 副图2与读数中的 `N/Total`：N 为该股当日 5 日均自由换手率在当日全部有效主板样本中的降序名次，Total 为当日有效样本数；前端分位 `100×(1−(N−1)/Total)`（越靠前越高）只是可视化的同一口径表达，不改排名数据 |
+| 鼠标位置十字线 | 两条十字线均以鼠标位置为中心：竖线取鼠标 x 对应交易日，横线取 `coordinateToPrice(鼠标y)` 价格；样式为虚线，不再钉在当日收盘价 |
+| 详情窗口 | 日线严格显示 D 日前 800、后 200 个 K 线；周/月线显示前后 120/40 个。切股、切周期、切复权均重新定位，不沿用拖动窗口 |
+| 十字光标 | 竖线由鼠标 x 对应的 K 线日期决定；横线价格 `coordinateToPrice(鼠标y)` 以鼠标位置为中心，不再强制当日收盘价 |
+
+## 运行方式（conda stock 环境）
+
+```powershell
+cd D:\Users\KFish\Documents\deepseek-harness\default-workspace\projects\gaofengxian
+conda activate stock
+
+# 1) 生成 Parquet 后端数据库（首次运行；约数分钟）
+python build_data.py
+
+# 2) 生成形态相似股数据（两股对比功能；约 5 分钟）
+python build_shapes.py
+
+# 3) 启动 Web 服务
+python app.py
+```
+
+> 若某个 shell 的 `conda activate` 不生效，可直接用 conda stock 解释器绝对路径：
+> ```powershell
+> & "D:\Softwares\miniconda3\envs\stock\python.exe" build_data.py
+> & "D:\Softwares\miniconda3\envs\stock\python.exe" app.py
+> ```
+
+浏览器打开 `http://127.0.0.1:8765/`（新首页）；高收益分析在 `http://127.0.0.1:8765/analysis`；搜索直达示例 `http://127.0.0.1:8765/detail?symbol=000001.SZ&single=1`。
+
+新首页：搜索框接受六位代码或股票名称，匹配时对输入与股票名称同步做 NFKC 全角转半角、去空格与特殊符号、大写归一（如「万 科Ａ」与「万科A」等价）；回车/点「查询」直达单股详情（股池仅该股、隐藏两股对比，锚点取该股最新交易日），其余展示与交互完全复用原个股页。功能盒首项「高收益分析」进入折线图页。左下角 ⚙ 设置含四模块：主题风格（蓝黑深海/黑金/赛博/纯净）、亮暗模式、数据更新、关于；主题与亮暗偏好写入 localStorage。
+
+数据更新：新首页左下设置 →「数据更新」→「增量更新至最新」调用后端 `/api/build/refresh` 执行 `build_data.py`，扫描源库最新分区并重建 Parquet（默认 `D:\Softwares\miniconda3\envs\stock\python.exe`，可用 `STOCK_PYTHON` 覆盖），完成后刷新页面即可看到新数据。高收益分析页右上角仍保留旧版设置弹窗。
+
+依赖：`duckdb`、`pandas`、`pyarrow`、`fastapi`、`uvicorn`（conda stock 环境已具备）。前端库已本地化在 `web/vendor/`，无需外网。
+
+## 数据整理方式
+
+`build_data.py` 用 DuckDB 一次建库、多步 SQL 完成：
+
+1. 从 `instrument_list.parquet` 与历史行情取主板股票清单，缺失自由股本的退市股从 `capital/*.parquet` 补 `free_float_shares`。
+2. 交易日历去重并解析 `TradingDate`（`%Y%m%d`），赋予全局交易日序号 `pos`。
+3. 分别读取前后复权日线（仅主板），各自计算 5/10/20/30/60/120/250 日均线。
+4. 未复权日线 `lag(close)` 后逐日判定涨停：`close >= round(前收×1.098,2)−0.01` 且成交量>0，输出 `limitup_days.parquet`（涨停基因数据源）。
+5. 用 `lead(high,1..20)` 计算未来 20 日最高价，得到 `max20_gt50` 布尔信号。
+6. 逐日自由换手率 = 成交量 / 自由流通股本 × 100；5 日均；当日按 5 日均降序 `rank()`，Total = 当日有效样本数。
+7. 命中日按交易日序号间隔 ≤10 合并区间 `seg_range`；段内按最高 high 首次出现日计算 `peak_pos`，生成 `zone`：覆盖命中日 = 2，段首至 peak_pos = 1，其余 = 0。
+8. `COPY ... TO` 输出 6 个 Parquet 表（含 `limitup_days.parquet`）+ `meta.json`，`meta.json` 记录 `ma_list` 与最新口径描述。
+
+后端 `app.py` 在只读 DuckDB 连接上创建 TEMP VIEW 指向这些 Parquet；`/api/stock` 按请求做日/周/月聚合，返回全部均线、`zone`、后复权 pct 和副图排名数据，前端本地渲染。
+
+## 交互说明
+
+- 界面1：5 行时间轴（2016–2017 / 2018–2019 / 2020–2021 / 2022–2023 / 2024–2026）；鼠标悬停显示日期与数量；点击折线所在网格区域的任意日期位置即可跳转详情，跳转使用原始日期字符串，避免 UTC 偏移。
+- 界面2：左侧当日股票池（代码 + 简称）；右侧上方 K 线 + 可勾选均线，下方副图1自由换手率（含 5 日均线）、副图2排名分位（前 5% 高亮）；右侧读数随鼠标日期变化，最右侧筹码栏随日期重绘。
+- 可切换日/周/月与后复权/前复权；K 线可拖动/缩放查看股票全部历史；切股/切周期会重置到 D 日前 800 后 200（周/月 120/40）窗口。
+- 当日股票池按自由换手率（`instrument_detail.fHSL`）降序排列；鼠标悬停防抖 200ms。
+- 顶部「两股对比」按钮展开第二分析栏：右栏结构与左栏完全一致（K 线、两副图、筹码、侧栏均可独立交互），股票池为「形态相似股池」。左栏点选任一股票即以它为基准，右栏展示当日全市场中与它形态最相近的股票（sim≥0.8，最多 50 只，按相似度降序）；点右栏股票独立切换右栏 K 线。形态特征：short=mean(pct5/10/20/30/60)、ATR14/close、pct120、pct250，各维以全样本标准差标准化，sim=exp(−0.5×Σ((a−b)/scale)²)。阈值/scale 见 `data/shape_meta.json`，改动阈值重跑 `build_shapes.py` 即生效（前端阈值文案自动读取）。
+- 右侧筹码栏拖拽调宽（200–720px）后，收起再展开一次点击即恢复原宽；三张图表右边界与栏位同步（ResizeObserver 观察 chart-stack + 收展时即时重算）。
+- 后端 `/api/stock` 对共享 DuckDB 连接加锁串行化，前端 `loadStock` 有请求序号竞态保护，快速连续切换周期/复权不会报错或展示过期数据。
+- 第七轮（股池简洁展示 + 两栏视窗联动）：左栏与右栏股池标题旁各有「股池展示方式」下拉，四个选项——简称+代码 / 仅简称 / 仅代码 / 完全收起；完全收起时列表不展开（`.pool.collapsed` 宽度收窄、`.pool-list` 不显示），仅显示当前股票简称或代码（记住上一档粒度：上次选仅代码则收起显示代码，否则显示简称）。该选项纯前端展示，不改 `/api/day_hits`、`/api/similar` 返回的数据、排序与相似度结果。
+- 两栏 K 线缩放/拖动按**日期**联动（不是逻辑索引，两股交易日数不同）：任一栏主图 `subscribeVisibleLogicalRangeChange` 触发时，把当前可视区 `[fromDate,toDate]` 通过 `currentViewDates()` 广播给对方 `applyViewDates()`，映射到对方时间轴后同步设置主图+两副图的可视 logical range；用全局 `viewSync.on` + 实例 `viewEmitter` 双重守卫防止 A→B→A 回环。切股/切周期的程序化窗口重置不广播（各自回到 D±默认窗口），避免覆盖另一栏。验证脚本见 `verify_round7.py`。
+- 第九轮（展示打磨 + 拖动/对比窗口修复）：①「股池展示方式」下拉移到标题下一行；仅简称/仅代码/完全收起三档按文本实际宽度自适应收窄（canvas measureText，文本无省略），收起态沿用上一档粒度。②移除跟随鼠标的 tooltip，仅保留左上角读数；鼠标离开清空。③修复拖动 K 线被自动放大的问题：`syncChartWidths()` 在 `applyOptions({width})` 前后保存并写回可视 logical range，ResizeObserver 引起的宽度变化不再压缩窗口。④开两股对比时，右栏装载数据的默认可视范围通过 `suppressViewEmitUntil` 抑制广播，左栏窗口不再被反写压缩。⑤鼠标所在栏的主图与两副图同步显示虚线十字线和当日读数，对栏按同日期联动。第六/七轮的缩放、拖动、跨栏日期联动与数据口径全部保持通过。验证脚本见 `verify_round9.py`，浏览器实弹验收（agent-browser 会话 gfx-r9-verify）逐项已通过。
+## 第十二轮（主题统一 / 分析页精简 / 详情页接入）
+
+- 三页共用 `web/theme.css` + `web/theme.js`：蓝黑深海、黑金、赛博、纯净、银灰五套主题 + 亮暗模式，偏好 localStorage 持久化；切主题派发 `gfx-themechange`，各页实时重绘。
+- 分析页 `/analysis`（web/index.html）去掉设置按钮与数据更新弹窗，图表配色跟随主题重绘，tooltip 日期只取纯日期（去掉时分秒）。
+- 详情页 `/detail` 接入全局主题：LightweightCharts 三图（主图/换手/排名）与筹码画布配色全部读取主题变量，切主题时保视窗重绘；返回链接改为 `/analysis`；股池列表支持纵向滚动。
+- 数据口径、前后复权、日/周/月、亮暗分区、拖动 span 恒定、跨栏按日期联动、tooltip 移除等既有验收保持不变。
+## 第十三轮（三层次透明度 / 筹码对齐与伸缩 / analysis 返回）
+
+- 三档亮暗层次（zone2/1/0）统一改用 rgba 透明色表达（alpha 1/0.55/0.32），不再写死深色 hex；切主题/亮暗时 `applyBarColors()` 重设 K 线与成交量数据色，亮模式（#ffffff）下暗区通过透明度变暗、不发黑。
+- analysis 页（`/analysis`）左上角标题「投研可视化系统」可点击返回首页 `/`；详情页返回链接 `/analysis` 不变。
+- 筹码分布图：日期条固定在 y=30~46 且分布条从 y=48 起绘制，日期不再被遮挡；标题/日期条/分布条/集中度统一 PAD=6 左起点，与涨停基因框内容左边缘一致（`chip-canvas` / `chip-col` / `limitup-box` 实测 x 完全相同）。
+- 筹码框右侧列新增拖动把手（`#chip-resize`）支持伸缩 180~420px，拖动时同步图表宽度并重绘筹码、日期保持可见。
+- 数据口径、前后复权、日/周/月、亮暗分区、拖动 span 恒定、跨栏按日期联动、tooltip 移除、`verify_round9.py` 全部保持通过。
+
+## 第十四轮（全局设置 / 涨跌幅 / 龙虎榜接入）
+
+- 左下角设置改为三页（`/`、`/analysis`、`/detail`）全局可用，抽取为共用 `web/settings.css` + `web/settings.js`（app.py 增加静态路由）。六个模块：主题风格、亮暗模式、股票池默认展示、龙虎榜显示开关、双数据增量更新、关于。
+- 新增「股票池默认展示」选项：完全收起 / 简称+代码 / 仅简称 / 仅代码（`gfx_pool_default_v1` 持久化）；新建详情页按该选项默认展示，对比右栏在无自定义时也遵循。
+- K 线左上角读数新增「当日涨跌幅」（红涨绿跌）。
+- 新增龙虎榜数据源 `../lhb-scraper/lhb_data`（2020-01-02 ~ 2026-11-20，1660 个按日 JSON、116584 行）。判断需要写入 Parquet：数据量大且前端按「日期+六位代码」精确点查，与 quantdb 同构，故新增 `build_lhb.py` 构建 `data/lhb.parquet` + `data/lhb_state.json`，app.py 建 `lhb_view` 并提供 `/api/lhb/meta|day|days|stock|refresh|status`。设置弹窗新增「更新龙虎榜」按钮，与 quantdb 并列；**增量更新只扫描 lhb_data 目录的新/变文件指纹，不调用过时爬虫**，无增量时直接秒回「已是最新」。
+- 股票池：当日上榜个股名称右侧显示带圈「龙」标（按日期+6位代码精确匹配）；K 线：上榜交易日 K 线上方显示⭕龙 marker（`series.setMarkers`，随缩放跟随）；鼠标悬停交易日（0.2s 防抖）在左上角读数框右侧弹出龙虎榜当日信息框（涨跌幅/净买入/买卖额/换手振幅/上榜原因/买席Top3），移出清空。设置中「显示龙虎榜」勾选框（`gfx_show_lhb_v1`）一键联动上述三类展示。
+- 数据口径零改动：`app.py` 仅新增龙虎榜接口/静态路由与增量短路，`build_data.py`/`build_shapes.py`/原有 parquet 不动；quantdb 数据功能保持。浏览器实测（agent-browser 会话 gfx-r14）六项验收 + `verify_round9.py` 回归全部通过。
+
+## 第十五轮（龙虎榜信息框表格化 + 买卖对抗图）
+
+- 悬浮点按「日期 + 6 位代码」匹配的龙虎榜信息框改为结构化展示：汇总表（买入额/卖出额/净买入/换手率/涨跌幅）+ 席位表（买方 Top5 / 卖方 Top5，逐席位展示名称、买入额、卖出额、净额）。
+- 所有金额按实际展示单位格式化并显式标注「元 / 万元 / 亿元」（`money()`），涨跌幅/换手率带 `%`，杜绝无单位裸数值；席位名称 HTML 转义，防 parquet 文本注入。
+- 新增「⚔ 买卖力量对抗」红绿图：红色买方 / 绿色卖方，按顶层 `buy`/`sell`（元）算宽度占比，数值与汇总表一致；席位求和 ≠ 顶层汇总（仅 Top5），故战斗图用顶层汇总口径。
+- `parseSeats()` 兼容 `buy_seats`/`sell_seats` 为 JSON 字符串或数组两种形态，字符串/数组席位均不中断渲染。
+- 只改 `web/detail.html` 的 CSS 与 `renderLhb()` 渲染；不改数据口径、不碰 `build_data.py`/`build_shapes.py`/原有 quantdb parquet/`data/lhb.parquet` 生成逻辑。0.2s 防抖、移出清空、勾选联动零回归（浏览器实测会话 gfx-r15 + `verify_round9.py` PASS）。
+- 席位表买入额/卖出额加半透明柱底纹（买浅红 `rgba(255,82,82,.28)` / 卖浅绿 `rgba(38,166,154,.28)`），柱长按当前匹配数据范围内总数据（覆盖买额与卖额）的**统一最大金额** `maxAll` 归一化，买卖两列共用同一参照、长短可横向比较：`barW(v,maxAll)=v/maxAll*100` clamp 0–100，最大值满格、0 为 0；用 `linear-gradient(to left, ... var(--barw), transparent var(--barw))` 实现，`money()` 数值文本与单位一字未改，对抗 battle 图不受影响。字符串/数组席位均正常（浏览器实测会话 gfx-r16 同列基准 → gfx-r17 统一基准）。
+
+## 第十八轮（按日期直达 + 总龙头数据接入）
+
+- 高收益分析页顶部「D日 XXXX-XX-XX」改为原生日期选择器 `#dt-picker`；选日期后 `location.href='/detail?dt='+value` 直达，URL 日期与所选完全一致（single 模式不丢基准日）。
+- 股票池滚动条改为半透明样式（`::-webkit-scrollbar-thumb` rgba(120,140,170,.35/.6)），只改视觉，不改变数据/选择/点击。
+- 总龙头数据源 `../mainline-scraper/mainline_data`（按月聚合 JSON， emotion/temperature/总龙头简称，code 恒 null）。判断**需要建 Parquet**：数据按月聚合、需按日期精确点查并与 quantdb/lhb 共用缓存与增量状态机制。新增 `build_mainline.py` → `data/mainline.parquet`（83 月 / 1016 行）+ `data/mainline_state.json`，app.py 建 `mainline_view` 并提供 `/api/mainline/meta|day|refresh|status`。增量判断按「当前数据库最后一个月的源文件指纹（mtime/size）是否变化或出现更晚月份」决定，不在末月内逐日扫描；无增量秒回 skipped。
+- 加载时按 `dt` 查总龙头，用 `normalize_search` 按简称匹配 stocks_view 得 `leader_symbol`（如 2025-11-05 合富中国→603122.SH）。当日有总龙头时：日期选择器右侧显示 emotion + temperature；股票池置顶总龙头（跟随简称/代码展示档），简称后标注「总龙」，若同时在龙虎榜则排在圈龙之后；K 线当日上方显示红色「龙」marker（总龙头优先于龙虎榜黄标）。点击置顶股票正常加载右侧 K 线/副图/信息，两股对比显示形态相似股。matrix 题材家数不接入。
+- 设置弹窗新增「更新总龙头」按钮（与 quantdb/龙虎榜并列），末月字段读 `last_source_month`；`GSettings.open()` 同步刷新 meta。`gfx-settingschange` 联动总龙头标注与勾选框。
+- 数据口径零改动：app.py 仅新增 mainline 接口/静态路由与增量短路，`build_data.py`/`build_shapes.py`/原有 parquet 不动。浏览器实测（agent-browser 会话 r18-main/r18-date）日期跳转、半透明滚动条、总龙头置顶与标注、红色龙标、点击置顶加载、两股对比相似股、0.2s 龙虎榜悬浮框、更新按钮短路、勾选联动全部通过；无总龙头日回退正常；`verify_round9.py` RESULT PASS。
+
+## 第十九轮（红龙标升序修复 + 总龙属池标注）
+
+- 修复红色「龙」标丢失：`refreshLhbMarkers()` 把当日红标 `push` 到数组末尾导致 markers 时间乱序，LightweightCharts 整组拒绝、异常被 `catch(e){}` 吞掉，页面只剩龙虎榜黄标。修复为 `markers.sort()` 按 time 升序后再 `setMarkers`，异常改为 `console.warn` 不再静默。同日红标优先、黄标让位（`yellowOnD=0`），非总龙头日的黄标保持原样。
+- 置顶总龙追加「属/不属」标注：沿用当前查看日期的命中池判定（`this.pool` 中是否存在 `leader_symbol`），在「总龙」之后紧跟绿色「属」（在池内）或红色「不属」（不在池内），不改排序/置顶规则/既有 `max20>50%` 口径。新增 `.belong-badge.yes/.no` 样式。
+- 只改 `web/detail.html`，后端/parquet/数据口径零改动。浏览器实测：`2025-11-05` 合富中国（属·绿）与 `2022-08-29` 三维化学（不属·红）两例均 `asc=true`、当日仅红色 `#ff5b52`「龙」、`yellowOnD=0`；`node --check` JS_SYNTAX_OK；`verify_round9.py` RESULT PASS。
+
+## 游资（yz）信息闭环（数据→库→接口→前端）
+
+- 数据实证：龙虎榜源 `lhb_data` 每条席位对象 `{n,b,s,yz,g}`，`g` 即游资名；`yz` 标志与游资名不完全对应（深股通专用/北向资金、拉萨天团 `yz=0` 但有 `g`），故游资名以 `g` 非空为准，不看 `yz` 标志。
+- 构建层 `build_lhb.py`：新增 `_norm_seats()` 为每条席位补 `yz_name`（=g 归一化），席位 JSON 序列化进 `buy_seats`/`sell_seats`；全量重建 1680 JSON → 118130 行，席位 1175906 条全部含 `yz_name`，其中 365073 条游资名非空（上海超短帮/北向资金/小鳄鱼/拉萨天团等）。
+- 接口层 `app.py` `/api/lhb/stock`：席位归一化兼容新旧库（旧数据仅 g / 新数据含 yz_name），保证每条席位返回 `yz_name`。
+- 前端 `web/detail.html` 席位表在「席位」与「买入额」之间插入「游资」列（`yzName()` 读 yz_name，兼容 g；无游资为空字符串、不显示占位符），表头与 colspan 4→5 同步；`.yz-cell` 左对齐暖金色；其余列顺序/含义/金额单位/柱底纹/battle 图不变。
+- 验证：py_compile OK、node --check JS_SYNTAX_OK；浏览器实测（会话 gfx-yz，2020-01-02 000998.SZ）表头「席位|游资|买入额|卖出额|净额」、游资列显示「上海超短帮」「北向资金」、无游资空白、截图确认；`verify_round9.py` RESULT PASS、rows_bw=7408844 未变。quantdb/build_shapes/数据口径零改动。
+
+## 第29轮（增量更新修复 + 龙虎信息框两栏 + 相似池龙标 + 无相似股清空 + build.duckdb 只读分析）
+
+- **① quantdb 增量误报修复**：根因是第28轮手写 `quantdb_state.json` 基线把当时源指纹认领为"已构建"，`quantdb_has_increment()` 纯比对指纹不校验产物最新交易日 → 产物停在 2026-12-11 却一直报"已最新"。修复：app.py 新增 `_src_latest_trade_day()`（扫 `dt=YYYYMMDD` 分区取最大）与 `_parquet_latest_trade_day()`（查 `daily_bw.parquet` 的 max(dt)），`quantdb_has_increment()` 优先判"源最新交易日 > 产物最新交易日"。重建后 `date_max=2026-12-18`、`rows_bw=7769843`，再点按钮 `skipped:true` 不再误报。
+- **② 龙虎榜信息框改两栏 + 三个显隐开关**：长席位名曾与游资名重叠——席位列改 `table-layout:fixed`+colgroup 列宽 44/16/13.33%×3、`.nm` 用 ellipsis 截断，根治压列。整框拆为框1（标题+汇总表+上榜原因，180px）与框2（买卖对抗图+席位表，460px）左右并排；`position:fixed`+窗口右缘 clamp 自动向左翻转，修复右栏窄时框2溢出屏幕、flex table `width:100%` 循环膨胀（pane 宽到100万px）两个实测缺陷。settings.js 模块④从单勾选扩为四项：当日信息框 `showReadout`、龙虎总开关 `showLhb`、框1 `showLhb1`、框2 `showLhb2`，均 localStorage 持久化并经 `gfx-settingschange` 即时联动。
+- **③ 相似股池龙标**：两股对比右栏 `形态相似股池` 中当日上榜个股简称后加圈「龙」，复用 `renderPool()` 现有 `lhb-badge`（按 `lhbDayCodes` 6位代码命中），similar 面板同样走 `loadLhbDay()`，不新增口径。浏览器实测基准 002277.SZ 右栏 50 只中 000669.SZ/000656.SZ 带标。
+- **④ 无相似股清空**：原 similar 切换到无相似股基准时保留旧股 K线/readout/筹码/涨停基因造成残留。新增 `Panel.clearChart()`：`++loadSeq` 作废旧响应、清 current/chipData、清空 K线/MA/量/换手/排名 series、清 readout/lhb-box/筹码画布/涨停基因，info 显示"该基准股票当日无形态相似股"。切回有相似股基准正常恢复。
+- **⑤ build.duckdb 只读分析**（32.46GB / 34.85GB bytes，只读连接、零写入）：28 张表，`bw.dt/fw.dt` 范围 2016-01-04~2026-12-18、`cal` 到 2026-12-31。11 张 7769843 行的宽表是体积主因：`bw_valid`(42列)≈1965MB、`bw_rank2`(47列)≈1941MB、`bw_rank`(46列)≈1936MB、`bw_turn2`≈1922MB、`bw_turn`≈1863MB、`bw_sig2`≈1794MB、`bw_sig`≈1790MB，`bw_final`/`bw_ma`/`fw_ma`/`bw`/`fw` 次之；活跃块合计≈16GB，文件 33GB 说明含约一倍历史 checkpoint 未回收空间（中间表 CREATE OR REPLACE 反复重建留下旧版本块，`has_updates=0`、全部 persistent）。未删除/未修改任何文件。
+- 验证：`py_compile app.py` OK、`node --check` JS_SYNTAX_OK(52161字符)、`SETTINGS_JS_OK`；浏览器实测（会话 gfx-r30）逐项 DOM+截图：quantdb 3 接口 skipped、两框布局 180+460 无溢出、长名 ellipsis、三勾选联动（p1Hidden/p2Hidden/roDisplay）、相似池龙标 2 枚、无相似股清空→切回恢复；`verify_round9.py` RESULT PASS exit=0。quantdb 数据口径/build_shapes/原有 parquet 生成逻辑零改动。
