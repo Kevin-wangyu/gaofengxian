@@ -20,9 +20,29 @@
   .anchor-pill input[type=date] { background:transparent; color:var(--cyan); border:0; outline:0; font-size:12px;
                  cursor:pointer; padding:2px 0; font-family:inherit; }
   .anchor-pill input[type=date]::-webkit-calendar-picker-indicator { cursor:pointer; filter:var(--date-icon-filter,none); }
-  .ml-chip { color:#ffd54f; font-size:11px; white-space:nowrap; }
-  .ml-temp { color:#ff9e64; font-size:11px; white-space:nowrap; }
-  .ml-chip:empty, .ml-temp:empty { display:none; }
+  /* 上一/下一交易日：无直线的实心三角箭头，明显且不占直尺样式 */
+  .date-nav { width:20px; height:20px; line-height:1; padding:0; border:1px solid var(--line); border-radius:5px;
+              background:var(--select-bg); color:var(--cyan); font-size:11px; font-weight:700; cursor:pointer; }
+  .date-nav:hover:not(:disabled) { border-color:var(--accent); color:var(--accent); }
+  .date-nav:disabled { opacity:.35; cursor:default; }
+  /* 情绪周期 / 情绪温度各自独立成空间：不再与日期选择器共用一个 pill */
+  .ml-chip { color:var(--emo-color,#ffd54f); font-size:11px; white-space:nowrap; }
+  .ml-temp { color:var(--temp-color,#ff9e64); font-size:11px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .emotion-pill { display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:12px; font-size:11px;
+                  line-height:16px; white-space:nowrap; border:1px solid var(--emo-color,var(--line));
+                  background:color-mix(in srgb,var(--emo-color,#888888) 18%,transparent); }
+  .temp-pill { display:inline-flex; align-items:center; gap:6px; padding:1px 9px; border-radius:12px;
+               border:1px solid var(--line); background:var(--pill-bg); font-size:11px; white-space:nowrap; }
+  .emotion-pill.hidden, .temp-pill.hidden { display:none; }
+  /* 温度计：横向摆放，内部温度条按数值变色/变长，右侧显示数值 */
+  .thermo { position:relative; width:26px; height:10px; flex:none; }
+  .thermo-tube { position:absolute; left:3px; right:1px; top:1px; bottom:1px; border:1px solid var(--line);
+                 border-radius:5px; background:#0a0e14; overflow:hidden; z-index:2; }
+  .thermo-bar { position:absolute; left:0; top:0; bottom:0; width:var(--fill,0%);
+                background:var(--temp-color,#26c6da); transition:width .25s,background .25s; }
+  .thermo-bulb { position:absolute; left:-2px; top:50%; transform:translateY(-50%); width:12px; height:12px;
+                 border-radius:50%; border:1px solid var(--line); background:var(--temp-color,#26c6da); z-index:1; }
+  .thermo-icon { font-size:12px; line-height:1; }
   .controls { margin-left:auto; display:flex; gap:12px; font-size:12px; align-items:center; }
   select { background:var(--select-bg); color:var(--txt); border:1px solid var(--line); padding:4px 8px; border-radius:4px; }
   #compare-toggle { background:var(--pill-bg); color:var(--cyan); border:1px solid var(--cyan); border-radius:4px;
@@ -72,8 +92,13 @@
   .limitup-box { height:221px; min-height:221px; overflow:auto; padding:8px 6px; background:var(--limitup-bg); }
   .limitup-box h3 { margin:0 0 6px; font-size:12px; color:var(--cyan); }
   .limitup-box .kv { display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:3px 0; font-size:11px; }
-  .turn { height:110px; border-top:1px solid var(--line); }
-  .rank { height:110px; border-top:1px solid var(--line); }
+  /* 副图：默认 110px，可拖动调节；最大高度 = min(260px, 35vh)，由 CSS max-height 统一约束 */
+  /* 副图高度由把手拖动设定：flex 不收缩，超出空间由主图(kline, min-height:0)吸收 */
+  .turn { flex:0 0 auto; height:110px; min-height:60px; max-height:min(260px,35vh); border-top:1px solid var(--line); position:relative; }
+  .rank { flex:0 0 auto; height:110px; min-height:60px; max-height:min(260px,35vh); border-top:1px solid var(--line); position:relative; }
+  /* 副图高度拖动把手：贴每个副图的上边界，双击复位 110px；z-index 低于 .sub-ctl(16) 以保留下拉可点 */
+  .sub-resize { position:absolute; left:0; right:0; top:0; bottom:auto; height:6px; cursor:ns-resize; z-index:15; touch-action:none; }
+  .sub-resize:hover, .sub-resize.dragging { background:color-mix(in srgb,var(--accent) 40%,transparent); }
   .readout { position:absolute; left:12px; top:36px; z-index:10; background:var(--readout-bg); border:1px solid var(--line); border-radius:5px;
              padding:8px 10px; font-size:11px; line-height:1.6; color:var(--txt); pointer-events:none; min-width:170px; }
   .readout b { color:var(--txt); }
@@ -136,13 +161,65 @@
   .lhb-box .battle-legend { display:flex; justify-content:space-between; font-size:10px; margin-top:3px; }
   .lhb-box .battle-legend .buytxt { color:#ff6b6b; } .lhb-box .battle-legend .selltxt { color:#26a69a; }
   .lhb-box .battle-net { font-size:10px; margin-top:2px; text-align:center; }
+  /* ===== 画线工具栏：hover 区域原地淡入显示，离开原地渐隐（不再向左滑动）；宽松间隔 + SVG 图标 ===== */
+  /* 热区与工具栏都严格限制在 .kline 版面内；两列紧凑排布，图标缩小但仍清晰可点 */
+  .draw-hotzone { position:absolute; left:0; top:0; bottom:0; width:80px; z-index:14; cursor:default; }
+  .draw-toolbar { position:absolute; left:0; top:6px; z-index:15; display:grid; grid-template-columns:repeat(2,26px); gap:5px;
+    padding:7px; background:var(--readout-bg); border:1px solid var(--line); border-radius:0 8px 8px 0;
+    max-height:calc(100% - 12px); overflow-y:auto; box-shadow:0 6px 22px #0007; opacity:0; pointer-events:none; transition:opacity .35s ease; }
+  .draw-toolbar.open { opacity:1; pointer-events:auto; }
+  .draw-toolbar button { width:26px; height:26px; line-height:1; padding:3px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; color:var(--txt); background:var(--select-bg);
+    border:1px solid var(--line); border-radius:5px; transition:border-color .15s,background .15s,transform .15s; }
+  .draw-toolbar button svg { width:15px; height:15px; display:block; }
+  .draw-toolbar button:hover { border-color:var(--accent); transform:translateY(-1px); }
+  .draw-toolbar button.active { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  .draw-toolbar button[data-tool=delete].active { background:#ff3b30; border-color:#ff3b30; color:#fff; }
+  .draw-toolbar .dv-sep { grid-column:1 / -1; height:1px; background:var(--line); margin:1px 0; }
+  .draw-toolbar .dv-snap { grid-column:1 / -1; display:flex; align-items:center; gap:5px; font-size:10px; color:var(--dim); cursor:pointer; margin-top:1px; white-space:nowrap; }
+  .draw-toolbar .dv-snap input { margin:0; cursor:pointer; }
+  .draw-canvas { position:absolute; left:0; top:0; width:100%; height:100%; z-index:7; pointer-events:none; }
+  .draw-canvas.armed { pointer-events:auto; cursor:crosshair; }
+  .draw-canvas.deleting { pointer-events:auto; cursor:pointer; }
+  .draw-tip { position:absolute; left:6px; bottom:6px; z-index:16; font-size:10px; color:var(--dim);
+    background:var(--readout-bg); padding:2px 6px; border-radius:3px; pointer-events:none; display:none; }
+  .draw-tip.show { display:block; }
+  /* 副图左上角：指标下拉 + 参数设置按钮 */
+  .turn, .rank { position:relative; }
+  /* 高于画线热区(14)，避免热区覆盖下拉框导致无法点击 */
+  .sub-ctl { position:absolute; left:6px; top:2px; z-index:16; display:flex; align-items:center; gap:4px; }
+  .sub-ind { font-size:10px; padding:1px 3px; max-width:104px; background:var(--select-bg); color:var(--txt);
+    border:1px solid var(--line); border-radius:3px; cursor:pointer; }
+  .sub-set { width:19px; height:19px; line-height:1; padding:0; font-size:12px; cursor:pointer;
+    color:var(--txt); background:var(--select-bg); border:1px solid var(--line); border-radius:3px; }
+  .sub-set:hover { border-color:var(--accent); color:var(--accent); }
+  /* 指标参数弹窗 */
+  .ind-modal-mask { position:fixed; inset:0; z-index:1000; background:#0009; display:flex; align-items:center; justify-content:center; }
+  .ind-modal { background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:16px 18px; min-width:260px;
+    box-shadow:0 10px 40px #000b; color:var(--txt); font-size:12px; }
+  .ind-modal h4 { margin:0 0 10px; font-size:13px; color:var(--accent); }
+  .ind-modal .row { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:7px 0; }
+  .ind-modal input { width:80px; padding:3px 6px; background:var(--select-bg); color:var(--txt); border:1px solid var(--line); border-radius:4px; }
+  .ind-modal .hint { font-size:10px; color:var(--dim); margin-top:8px; line-height:1.5; max-width:260px; }
+  .ind-modal .btns { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+  .ind-modal button { padding:5px 14px; cursor:pointer; border-radius:4px; border:1px solid var(--line); background:var(--select-bg); color:var(--txt); }
+  .ind-modal button.ok { background:var(--accent); color:var(--bg); border-color:var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <a href="/analysis">← 返回高收益分析</a>
   <h1>个股详情 · <span id="dt-title"></span></h1>
-  <span class="anchor-pill" id="anchor-pill"><input type="date" id="dt-picker" title="选择日期直达当日详情"><span class="ml-chip" id="ml-emotion"></span><span class="ml-temp" id="ml-temperature"></span></span>
+  <span class="anchor-pill" id="anchor-pill">
+    <button type="button" class="date-nav" id="dt-prev" title="上一交易日">◀</button>
+    <input type="date" id="dt-picker" title="选择日期直达当日详情">
+    <button type="button" class="date-nav" id="dt-next" title="下一交易日">▶</button>
+  </span>
+  <span class="emotion-pill hidden" id="emotion-pill" title="当日情绪周期"><span class="ml-chip" id="ml-emotion"></span></span>
+  <span class="temp-pill hidden" id="temp-pill" title="当日情绪温度">
+    <span class="thermo"><span class="thermo-bulb"></span><span class="thermo-tube"><span class="thermo-bar" id="thermo-bar"></span></span></span>
+    <span class="thermo-icon" id="thermo-icon">❄️</span><span class="ml-temp" id="ml-temperature"></span>
+  </span>
   <div class="controls">
     <button id="compare-toggle" title="开启/关闭两股对比">两股对比</button>
     <label>K线 <select id="period"><option value="day">日线</option><option value="week">周线</option><option value="month">月线</option></select></label>
@@ -171,9 +248,65 @@
       <div class="lhb-box" id="lhb-box"></div>
       <div class="chart-wrap" id="chart-wrap">
         <div class="chart-stack" id="chart-stack">
-          <div class="kline" id="kline"></div>
-          <div class="turn" id="turn"></div>
-          <div class="rank" id="rank"></div>
+          <div class="kline" id="kline">
+            <div class="draw-hotzone"></div>
+            <div class="draw-toolbar" id="draw-toolbar">
+              <button type="button" data-tool="hand" title="抓手（仅拖动K线，无十字线与当日信息）">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="10" width="12" height="10" rx="3"/><path d="M9 10V6a1.5 1.5 0 0 1 3 0v4M12 10V5a1.5 1.5 0 0 1 3 0v5M15 10V7a1.5 1.5 0 0 1 3 0v3"/></svg>
+              </button>
+              <button type="button" data-tool="cursor" title="鼠标（选择/无绘制）" class="active">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3l14 9-7 1-3 7z"/></svg>
+              </button>
+              <button type="button" data-tool="line" title="直线">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 20L20 4"/><circle cx="4" cy="20" r="1.6" fill="currentColor"/><circle cx="20" cy="4" r="1.6" fill="currentColor"/></svg>
+              </button>
+              <button type="button" data-tool="ray" title="射线">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20L20 4"/><circle cx="4" cy="20" r="1.6" fill="currentColor"/><path d="M15 4h5v5"/></svg>
+              </button>
+              <button type="button" data-tool="hline" title="水平线">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12h18"/></svg>
+              </button>
+              <button type="button" data-tool="segment" title="线段">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 18L19 6"/><path d="M5 15v6M19 3v6"/></svg>
+              </button>
+              <button type="button" data-tool="arrow" title="箭头">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20L19 5M12 5h7v7"/></svg>
+              </button>
+              <button type="button" data-tool="rect" title="矩形">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1"/></svg>
+              </button>
+              <div class="dv-sep"></div>
+              <button type="button" data-tool="delete" title="删除（图形亮红边，悬停选中，点击删除）">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11l4 4M14 11l-4 4"/></svg>
+              </button>
+              <button type="button" data-tool="clear" title="清空本图全部图形">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/></svg>
+              </button>
+              <label class="dv-snap" title="开启后落点自动吸附最近的最高/收盘/开盘/最低价"><input type="checkbox" id="draw-snap" checked>吸附</label>
+            </div>
+            <canvas class="draw-canvas" id="draw-canvas"></canvas>
+            <div class="draw-tip" id="draw-tip"></div>
+          </div>
+          <div class="turn" id="turn">
+            <div class="sub-ctl">
+              <select class="sub-ind" id="sub-ind-turn" title="副图1指标">
+                <option value="turn">换手率</option><option value="rank">换手率分位数</option>
+                <option value="macd">MACD</option><option value="atr">ATR</option>
+              </select>
+              <button type="button" class="sub-set" id="sub-set-turn" title="设置当前指标参数">⚙</button>
+            </div>
+            <div class="sub-resize" id="sub-resize-turn" title="拖动副图1上边界调整高度（双击复位）"></div>
+          </div>
+          <div class="rank" id="rank">
+            <div class="sub-ctl">
+              <select class="sub-ind" id="sub-ind-rank" title="副图2指标">
+                <option value="turn">换手率</option><option value="rank">换手率分位数</option>
+                <option value="macd">MACD</option><option value="atr">ATR</option>
+              </select>
+              <button type="button" class="sub-set" id="sub-set-rank" title="设置当前指标参数">⚙</button>
+            </div>
+            <div class="sub-resize" id="sub-resize-rank" title="拖动副图2上边界调整高度（双击复位）"></div>
+          </div>
         </div>
         <div class="right-col" id="right-col">
           <div class="chip-resize" id="chip-resize" title="拖动调整筹码区宽度"></div>
@@ -188,6 +321,8 @@
 <script>
 const params = new URLSearchParams(location.search);
 let D = params.get('dt') || '';
+// 交易日历（来自既有 /api/counts，只用于上一/下一交易日翻页；不改数据口径）
+let tradeDates = [];
 // 单股查询态：首页搜索进入，股池仅含当前股票，不加载 D 日命中池、不显示两股对比。
 const singleMode = params.get('single') === '1' && !!params.get('symbol');
 const singleSymbol = params.get('symbol') || '';
@@ -246,6 +381,63 @@ function loadMaCfg(){
 }
 function saveMaCfg(cfg){ localStorage.setItem(MA_KEY, JSON.stringify(cfg)); }
 let maCfg = loadMaCfg();
+// 均线右侧数值条目开关：独立于均线曲线显隐，关闭时价格轴右侧不显示任何 MA 数值标签
+const MA_VAL_KEY = 'gfx_ma_val_v1';
+function loadMaVal(){ try { return localStorage.getItem(MA_VAL_KEY) !== '0'; } catch(e){ return true; } }
+function saveMaVal(v){ try { localStorage.setItem(MA_VAL_KEY, v ? '1' : '0'); } catch(e){} }
+let maValVisible = loadMaVal();
+// 副图指标：两个副图各自独立选择；参数全局共享并持久化
+const SUB_IND_KEY = 'gfx_sub_ind_v1', IND_PARAM_KEY = 'gfx_ind_params_v1';
+const IND_CHOICES = ['turn','rank','macd','atr'];
+const IND_PARAM_DEFAULT = { macd:{short:12,long:26,m:9}, atr:{n:14} };
+const IND_NAMES = { turn:'换手率', rank:'换手率分位数', macd:'MACD', atr:'ATR' };
+function loadSubInd(){
+  let o={}; try { o=JSON.parse(localStorage.getItem(SUB_IND_KEY)||'{}')||{}; } catch(e){}
+  return { turn:IND_CHOICES.includes(o.turn)?o.turn:'turn', rank:IND_CHOICES.includes(o.rank)?o.rank:'rank' };
+}
+let subInd = loadSubInd();
+function saveSubInd(){ try { localStorage.setItem(SUB_IND_KEY, JSON.stringify(subInd)); } catch(e){} }
+function loadIndParams(){
+  let o={}; try { o=JSON.parse(localStorage.getItem(IND_PARAM_KEY)||'{}')||{}; } catch(e){}
+  const out={};
+  ['macd','atr'].forEach(k=>{
+    out[k]={};
+    Object.keys(IND_PARAM_DEFAULT[k]).forEach(p=>{
+      const v=Number(o[k] && o[k][p]);
+      out[k][p]=(Number.isInteger(v) && v>0) ? v : IND_PARAM_DEFAULT[k][p];
+    });
+  });
+  return out;
+}
+let indParams = loadIndParams();
+function saveIndParams(){ try { localStorage.setItem(IND_PARAM_KEY, JSON.stringify(indParams)); } catch(e){} }
+// 每个指标的固定最大纵坐标值：null=自动（随数据变动），正数=固定最大值，所有副图共用并持久化
+const IND_MAX_KEY = 'gfx_ind_max_v1';
+function loadIndMax(){
+  let o={}; try { o=JSON.parse(localStorage.getItem(IND_MAX_KEY)||'{}')||{}; } catch(e){}
+  const out={};
+  IND_CHOICES.forEach(k=>{ const v=Number(o[k]); out[k]=(Number.isFinite(v)&&v>0)?v:null; });
+  return out;
+}
+let indMax = loadIndMax();
+function saveIndMax(){ try { localStorage.setItem(IND_MAX_KEY, JSON.stringify(indMax)); } catch(e){} }
+function indMinFor(key, bars){
+  if (key==='turn' || key==='rank') return 0;
+  const d=indicatorData(key, bars||[]);
+  const vals = key==='macd' ? [].concat(d.dif||[], d.dea||[], d.hist||[]) : (d.atr||[]);
+  let mn=0; vals.forEach(v=>{ if (Number.isFinite(v) && v<mn) mn=v; });
+  return mn;
+}
+// 副图拖动高度：最大高度由 CSS max-height（min(260px,35vh)）统一约束，这里只做持久化。
+const SUB_HEIGHT_KEY = 'gfx_sub_height_v1';
+function loadSubHeights(){
+  let o={}; try { o=JSON.parse(localStorage.getItem(SUB_HEIGHT_KEY)||'{}')||{}; } catch(e){}
+  const out={};
+  ['turn','rank'].forEach(k=>{ const v=Number(o[k]); out[k]=(Number.isFinite(v)&&v>0)?v:null; });
+  return out;
+}
+let subHeights = loadSubHeights();
+function saveSubHeights(){ try { localStorage.setItem(SUB_HEIGHT_KEY, JSON.stringify(subHeights)); } catch(e){} }
 let panels = [];
 let leftPanel = null, rightPanel = null;
 let shapeMeta = null;
@@ -262,6 +454,22 @@ let showLhb2 = (window.GSettings && GSettings.getShowLhb2) ? GSettings.getShowLh
 // 总龙头的 code 源数据恒为 null，置顶靠 leader_symbol（后端按名称解析）。
 let mainlineDay = null;
 let leaderSymbol = null;
+// 情绪温度阈值映射：<20 冰点 / <40 低温 / <60 温和 / <80 偏热 / (80,100] 高温；
+// 无 >100 档，>100 与 100 共用最后一档（最高档满格）。🌤️ 与 🌱 位置互换，去掉 🌡️。
+const TEMP_LEVELS = [
+  { max:20, color:'#4fc3f7', icon:'❄️', label:'冰点' },
+  { max:40, color:'#26c6da', icon:'🌱', label:'低温' },
+  { max:60, color:'#66bb6a', icon:'🌤️', label:'温和' },
+  { max:80, color:'#ffd54f', icon:'☀️', label:'偏热' },
+  { max:100, color:'#ff5252', icon:'🔥', label:'高温' }
+];
+// 情绪周期底色参照同一温度色系：冰点蓝 / 修复绿 / 升温黄绿 / 降温橙 / 退潮橙红 / 高潮红 / 混沌灰。
+const EMOTION_COLORS = {
+  '情绪冰点期':'#4fc3f7', '情绪修复期':'#66bb6a', '情绪升温期':'#ffd54f',
+  '情绪降温期':'#ff9e64', '情绪退潮期':'#ff7043', '情绪高潮期':'#ff5252',
+  '情绪混沌期':'#9e9e9e'
+};
+function tempLevel(t){ return TEMP_LEVELS.find(l=>t<l.max) || TEMP_LEVELS[TEMP_LEVELS.length-1]; }
 // 载入当日总龙头/情绪：无数据时置空并隐藏徽标，不影响原页面
 async function loadMainlineDay(){
   try {
@@ -270,8 +478,26 @@ async function loadMainlineDay(){
     leaderSymbol = mainlineDay ? (mainlineDay.leader_symbol || null) : null;
   } catch(e) { mainlineDay = null; leaderSymbol = null; }
   const em = document.getElementById('ml-emotion'), tp = document.getElementById('ml-temperature');
-  if (em) em.textContent = mainlineDay ? (mainlineDay.emotion || '') : '';
-  if (tp) tp.textContent = (mainlineDay && mainlineDay.temperature != null) ? ('温度 ' + mainlineDay.temperature) : '';
+  const ep = document.getElementById('emotion-pill'), tbox = document.getElementById('temp-pill');
+  const bar = document.getElementById('thermo-bar'), icon = document.getElementById('thermo-icon');
+  const emotion = mainlineDay ? (mainlineDay.emotion || '') : '';
+  const temperature = (mainlineDay && mainlineDay.temperature != null) ? mainlineDay.temperature : null;
+  if (em) em.textContent = emotion;
+  if (ep){
+    ep.classList.toggle('hidden', !emotion);
+    ep.style.setProperty('--emo-color', EMOTION_COLORS[emotion] || '#ffd54f');
+  }
+  if (tp) tp.textContent = temperature != null ? ('温度 ' + temperature) : '';
+  if (tbox){
+    tbox.classList.toggle('hidden', temperature == null);
+    if (temperature != null){
+      const lv = tempLevel(temperature);
+      tbox.style.setProperty('--temp-color', lv.color);
+      tbox.title = '当日情绪温度 ' + temperature + '（' + lv.label + '）';
+      if (bar) bar.style.setProperty('--fill', Math.max(0,Math.min(100,temperature)) + '%');
+      if (icon) icon.textContent = lv.icon;
+    }
+  }
 }
 
 // 图表配色从全局主题变量读取，主题切换时由 applyTheme 实时更新
@@ -308,7 +534,7 @@ const rankVal = b => (b && b.rank_n && b.rank_total) ? +(100*(1-(b.rank_n-1)/b.r
 
 /* ---------- 通达信筹码分布 ---------- */
 function computeChips(bars, sec){
-  const N = 200;
+  const N = 600; // 筹码簇更细：价格区间从 200 档细化到 600 档
   if (!bars || !bars.length) return null;
   let lo = Infinity, hi = -Infinity;
   for (const b of bars){ if (b.low < lo) lo = b.low; if (b.high > hi) hi = b.high; }
@@ -348,6 +574,368 @@ function computeChips(bars, sec){
   return { prices, snaps, metas, lo, hi };
 }
 
+/* ---------- 副图通用指标计算（MACD / ATR；换手率与分位数直接取 secondary） ---------- */
+function emaSeries(vals,n){
+  const k=2/(n+1), out=[]; let prev=null;
+  for (const v of vals){
+    if (v==null || !isFinite(v)){ out.push(null); continue; }
+    prev = (prev==null) ? v : v*k + prev*(1-k);
+    out.push(prev);
+  }
+  return out;
+}
+function rmaSeries(vals,n){
+  // Wilder 平滑：前 n-1 个为 null，第 n 个起 SMA 初始化后递推
+  const out=[]; let prev=null, sum=0, cnt=0;
+  for (const v of vals){
+    if (v==null || !isFinite(v)){ out.push(null); continue; }
+    if (prev==null){
+      sum+=v; cnt++;
+      if (cnt===n){ prev=sum/n; out.push(prev); } else out.push(null);
+    } else { prev=(prev*(n-1)+v)/n; out.push(prev); }
+  }
+  return out;
+}
+function indicatorData(key,bars){
+  if (!bars || !bars.length) return {};
+  if (key==='macd'){
+    const p=indParams.macd, closes=bars.map(b=>b.close);
+    const es=emaSeries(closes,p.short), el=emaSeries(closes,p.long);
+    const dif=closes.map((_,i)=>(es[i]!=null&&el[i]!=null)?es[i]-el[i]:null);
+    const dea=emaSeries(dif,p.m);
+    const hist=dif.map((d,i)=>(d!=null&&dea[i]!=null)?2*(d-dea[i]):null);
+    return { dif, dea, hist };
+  }
+  if (key==='atr'){
+    const p=indParams.atr;
+    const tr=bars.map((b,i)=>{
+      const pc = i>0 ? bars[i-1].close : b.open;
+      return Math.max(b.high-b.low, Math.abs(b.high-pc), Math.abs(b.low-pc));
+    });
+    return { atr:rmaSeries(tr,p.n) };
+  }
+  return {};
+}
+
+/* ===== 画线覆盖层（第30轮）=====
+   图形以"逻辑索引 li + 价格 price"存储，缩放/平移时按 chart.timeScale().logicalToCoordinate
+   与 candle.priceToCoordinate 重算屏幕坐标，因此始终贴合 K 线；不触碰 candle.setData 数据口径。
+   持久化 key 按 symbol+period 隔离（同股不同周期 bars 不同）。 */
+const DRAW_KEY = 'gfx_draw_v1';
+const DRAW_TOOLS = ['hand','cursor','line','ray','hline','segment','arrow','rect','delete','clear'];
+class DrawLayer {
+  constructor(panel){
+    this.p = panel;
+    this.canvas = panel.q('draw-canvas');
+    this.tip = panel.q('draw-tip');
+    this.toolbar = panel.q('draw-toolbar');
+    this.snapEl = panel.q('draw-snap');
+    this.hotzone = panel.root.querySelector('.draw-hotzone');
+    this.kEl = panel.q('kline');
+    if (!this.canvas) return;
+    this.ctx = this.canvas.getContext('2d');
+    this.tool = 'cursor';
+    this.snap = this.snapEl ? !!this.snapEl.checked : true;
+    this.shapes = [];
+    this.draft = null;       // 正在绘制中的临时图形
+    this.hoverPt = null;     // 鼠标落点预览（吸附前后）
+    this.symbol = ''; this.period = '';
+    this.bindToolbar();
+    this.bindCanvas();
+    this.bindHotzone();
+  }
+  /* ---- 持久化 ---- */
+  storeKey(){ return DRAW_KEY + '|' + (this.symbol||'_') + '|' + (this.period||'_'); }
+  load(){
+    let arr = [];
+    try { arr = JSON.parse(localStorage.getItem(this.storeKey()) || '[]'); } catch(e){ arr=[]; }
+    this.shapes = Array.isArray(arr) ? arr : [];
+    this.redraw();
+  }
+  save(){ try { localStorage.setItem(this.storeKey(), JSON.stringify(this.shapes)); } catch(e){} }
+  bindSymbol(symbol, period){
+    if (this.symbol===symbol && this.period===period) return;
+    this.symbol=symbol; this.period=period;
+    this.draft=null; this.hoverPt=null;
+    this.load();
+  }
+  /* ---- 工具栏 / hotzone ---- */
+  bindToolbar(){
+    if (!this.toolbar) return;
+    this.toolbar.querySelectorAll('button[data-tool]').forEach(btn=>{
+      btn.onclick = e => {
+        e.stopPropagation();
+        const t = btn.dataset.tool;
+        if (t==='clear'){
+          if (this.shapes.length && !confirm('清空本图全部画线？')) return;
+          this.shapes=[]; this.save(); this.redraw(); this.setTool('cursor'); return;
+        }
+        // 删除按钮再次点击即退出删除模式，避免"点了没反应"的错觉
+        if (t==='delete' && this.tool==='delete'){ this.setTool('cursor'); return; }
+        this.setTool(t);
+      };
+    });
+    if (this.snapEl) this.snapEl.onchange = ()=>{ this.snap=!!this.snapEl.checked; this.redraw(); };
+  }
+  setTool(t){
+    if (!DRAW_TOOLS.includes(t)) return;
+    const prev=this.tool;
+    this.tool = t;
+    this.draft = null;
+    this.hoverPt = null;
+    this.hoverDeleteIdx = -1;
+    if (this.toolbar) this.toolbar.querySelectorAll('button[data-tool]').forEach(b=>b.classList.toggle('active', b.dataset.tool===t));
+    this.canvas.classList.toggle('armed', t!=='cursor' && t!=='hand' && t!=='delete');
+    this.canvas.classList.toggle('deleting', t==='delete');
+    // 抓手状态交给面板接管：隐藏十字虚线/当日信息、禁止绘制拾取，读数钉在可视区最右 K 线
+    if (this.p && this.p.setHandMode) this.p.setHandMode(t==='hand', prev);
+    if (this.tip){
+      const tips={hand:'抓手：仅拖动K线，读数取最右侧',cursor:'鼠标模式 · 悬停左侧显示工具栏',
+        line:'直线：点击两点',ray:'射线：点击起点与方向',hline:'水平线：点击一点',
+        segment:'线段：点击两点',arrow:'箭头：点击两点',rect:'矩形：点击两角',
+        delete:'删除：图形亮红边，悬停选中后点击删除',clear:'清空本图全部图形'};
+      this.tip.textContent = tips[t]||'';
+      this.tip.classList.add('show');
+    }
+    this.redraw();
+  }
+  bindHotzone(){
+    // mouseenter 打开；mouseleave 延迟关闭（留 160ms 跨越 hotzone↔toolbar 缝隙）。
+    // 不能用 e.target 判断——mouseleave 的 target 永远是绑定元素自身，会恒真导致永不关闭。
+    let timer=null;
+    const open=()=>{ if(timer){clearTimeout(timer);timer=null;} if(this.toolbar) this.toolbar.classList.add('open'); };
+    const maybeClose=()=>{
+      if(timer) clearTimeout(timer);
+      timer=setTimeout(()=>{
+        const inZone = (this.hotzone && this.hotzone.matches(':hover'))
+                    || (this.toolbar && this.toolbar.matches(':hover'));
+        if (!inZone && this.toolbar) this.toolbar.classList.remove('open');
+        timer=null;
+      },160);
+    };
+    if (this.hotzone){ this.hotzone.addEventListener('mouseenter',open); this.hotzone.addEventListener('mouseleave',maybeClose); }
+    if (this.toolbar){ this.toolbar.addEventListener('mouseenter',open); this.toolbar.addEventListener('mouseleave',maybeClose); }
+  }
+  /* ---- 坐标 / 吸附 ---- */
+  size(){
+    const dpr=window.devicePixelRatio||1, w=Math.max(1,this.kEl.clientWidth), h=Math.max(1,this.kEl.clientHeight);
+    if (this.canvas.width!==Math.round(w*dpr) || this.canvas.height!==Math.round(h*dpr)){
+      this.canvas.width=Math.round(w*dpr); this.canvas.height=Math.round(h*dpr);
+    }
+    this.ctx.setTransform(dpr,0,0,dpr,0,0);
+    return {w,h};
+  }
+  logicalOf(x){ try { return this.p.chart.timeScale().coordinateToLogical(x); } catch(e){ return null; } }
+  xOf(li){ try { return this.p.chart.timeScale().logicalToCoordinate(li); } catch(e){ return null; } }
+  priceOf(y){ try { return this.p.candle.coordinateToPrice(y); } catch(e){ return null; } }
+  yOf(price){ try { return this.p.candle.priceToCoordinate(price); } catch(e){ return null; } }
+  // 吸附：在最近 bar 的 高/收/开/低 中选离鼠标 y 最近的价格点；关闭则原样返回
+  resolvePoint(x,y){
+    let li=this.logicalOf(x);
+    if (li==null || !isFinite(li)) return null;
+    if (this.snap && this.p.current && Array.isArray(this.p.current.bars) && this.p.current.bars.length){
+      const bars=this.p.current.bars;
+      const idx=Math.max(0,Math.min(bars.length-1,Math.round(li)));
+      const b=bars[idx];
+      const cand=[['high',b.high],['close',b.close],['open',b.open],['low',b.low]]
+        .filter(c=>c[1]!=null && isFinite(c[1]))
+        .map(c=>({p:c[1],y:this.yOf(c[1])}));
+      let best=null;
+      cand.forEach(c=>{ if (c.y==null||!isFinite(c.y)) return; if (!best||Math.abs(c.y-y)<Math.abs(best.y-y)) best=c; });
+      if (best) return {li:idx, price:best.p, snapped:true};
+    }
+    const pr=this.priceOf(y);
+    return {li, price:(pr==null?null:pr), snapped:false};
+  }
+  ptXY(pt){
+    if (!pt) return null;
+    const x=this.xOf(pt.li), y=this.yOf(pt.price);
+    return (x==null||y==null||!isFinite(x)||!isFinite(y)) ? null : {x,y};
+  }
+  /* ---- 画布交互 ---- */
+  bindCanvas(){
+    const cv=this.canvas;
+    cv.addEventListener('pointerdown',e=>this.onDown(e));
+    cv.addEventListener('pointermove',e=>this.onMove(e));
+    cv.addEventListener('pointerleave',()=>{ this.hoverPt=null; if (this.tool==='delete' && this.hoverDeleteIdx>=0){ this.hoverDeleteIdx=-1; this.redraw(); } });
+    // 画线期间画布覆盖 K 线并接管指针事件，滚轮落不到 LWC 容器；转发给图表以保留原生缩放。
+    cv.addEventListener('wheel',e=>this.onWheel(e),{passive:false});
+  }
+  onWheel(e){
+    if (!this.canvas.classList.contains('armed') && !this.canvas.classList.contains('deleting')) return;
+    const host=this.kEl && this.kEl.querySelector('.tv-lightweight-charts');
+    if (!host) return;
+    e.preventDefault();
+    host.dispatchEvent(new WheelEvent('wheel',{
+      deltaX:e.deltaX,deltaY:e.deltaY,deltaMode:e.deltaMode,
+      clientX:e.clientX,clientY:e.clientY,
+      ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,metaKey:e.metaKey,
+      bubbles:true,cancelable:true
+    }));
+  }
+  local(e){ const r=this.canvas.getBoundingClientRect(); return {x:e.clientX-r.left, y:e.clientY-r.top}; }
+  onDown(e){
+    if (this.tool==='cursor' || this.tool==='hand') return;
+    const {x,y}=this.local(e);
+    if (this.tool==='delete'){
+      const idx = (this.hoverDeleteIdx>=0) ? this.hoverDeleteIdx : this.hitTest(x,y);
+      if (idx>=0) this.deleteShape(idx);
+      return;
+    }
+    if (this.tool==='hline'){
+      const pt=this.resolvePoint(x,y); if(!pt) return;
+      this.shapes.push({kind:'hline',pts:[pt]}); this.save();
+      this.setTool('cursor');   // 一次绘制完成即回到鼠标状态
+      return;
+    }
+    const pt=this.resolvePoint(x,y); if(!pt) return;
+    // 两点类工具（直线/射线/线段/箭头/矩形）：第二次点击以真实落点覆盖橡皮筋点并提交
+    if (this.draft && this.draft.kind===this.tool){
+      this.draft.pts[1]=pt;
+      this.commitDraft();
+      return;
+    }
+    this.draft={kind:this.tool,pts:[pt]};
+    this.redraw();
+  }
+  onMove(e){
+    const {x,y}=this.local(e);
+    if (this.tool==='delete'){
+      const idx=this.hitTest(x,y);
+      if (idx!==this.hoverDeleteIdx){ this.hoverDeleteIdx=idx; this.redraw(); }
+      return;
+    }
+    this.hoverPt={x,y,raw:this.resolvePoint(x,y)};
+    if (this.draft){
+      const pt=this.resolvePoint(x,y);
+      if (pt && this.draft.pts.length) this.draft.pts[1]=pt;  // 两点图形橡皮筋
+    }
+    this.redraw();
+  }
+  commitDraft(){
+    if (!this.draft) return;
+    const d=this.draft;
+    if (d.pts.length<2) { this.draft=null; this.redraw(); return; }
+    this.shapes.push(d); this.save();
+    this.draft=null;
+    this.setTool('cursor');   // 完成绘制自动回到鼠标状态
+  }
+  // 删除模式命中测试：返回距鼠标最近且在阈值内的图形索引
+  hitTest(x,y){
+    let best=-1, bestD=14;
+    const {w,h}=this.size();
+    this.shapes.forEach((s,i)=>{
+      const pts=(s.pts||[]).map(p=>this.ptXY(p)).filter(Boolean);
+      if (!pts.length) return;
+      let d=Infinity;
+      // 删除命中范围必须与渲染范围一致：直线/射线延长到画布边缘，水平线横跨整幅。
+      // 原实现只对两个落点之间的线段（水平线只有设立点）做距离判断，导致整条线的大部分点不到。
+      if (s.kind==='hline'){
+        d=this.segDist(x,y,{x:0,y:pts[0].y},{x:w,y:pts[0].y});
+      } else if (s.kind==='line' && pts.length>=2){
+        const ext=this.extend(pts[0],pts[1],w,h,false);
+        d=this.segDist(x,y,ext[0],ext[1]);
+      } else if (s.kind==='ray' && pts.length>=2){
+        const ext=this.extend(pts[0],pts[1],w,h,true);
+        d=this.segDist(x,y,ext[0],ext[1]);
+      } else if (pts.length===1){ d=Math.hypot(pts[0].x-x,pts[0].y-y); }
+      else for (let j=0;j<pts.length-1;j++) d=Math.min(d,this.segDist(x,y,pts[j],pts[j+1]));
+      if (s.kind==='rect' && pts.length>=2){
+        const x0=Math.min(pts[0].x,pts[1].x),x1=Math.max(pts[0].x,pts[1].x),y0=Math.min(pts[0].y,pts[1].y),y1=Math.max(pts[0].y,pts[1].y);
+        if (x>=x0&&x<=x1&&y>=y0&&y<=y1) d=0;
+      }
+      if (d<bestD){ bestD=d; best=i; }
+    });
+    return best;
+  }
+  deleteShape(idx){
+    if (idx<0 || idx>=this.shapes.length) return;
+    this.shapes.splice(idx,1); this.save(); this.hoverDeleteIdx=-1; this.redraw();
+  }
+  segDist(px,py,a,b){
+    const dx=b.x-a.x, dy=b.y-a.y, L=dx*dx+dy*dy;
+    if (!L) return Math.hypot(px-a.x,py-a.y);
+    let t=((px-a.x)*dx+(py-a.y)*dy)/L; t=Math.max(0,Math.min(1,t));
+    return Math.hypot(px-(a.x+t*dx), py-(a.y+t*dy));
+  }
+  /* ---- 渲染 ---- */
+  redraw(){
+    if (!this.ctx) return;
+    const {w,h}=this.size();
+    this.ctx.clearRect(0,0,w,h);
+    const all=this.shapes.slice();
+    if (this.draft) all.push(this.draft);
+    all.forEach(s=>this.paint(s,w,h));
+    // 吸附落点十字提示（只在绘制工具 armed 且鼠标在图内时）
+    if (['line','ray','hline','segment','arrow','rect'].includes(this.tool) && this.hoverPt && this.hoverPt.raw){
+      const rp=this.ptXY(this.hoverPt.raw);
+      if (rp){
+        this.ctx.save();
+        this.ctx.strokeStyle=this.hoverPt.raw.snapped?'#ffd54f':'#7f8c9b';
+        this.ctx.lineWidth=1; this.ctx.setLineDash([3,3]);
+        this.ctx.beginPath(); this.ctx.moveTo(rp.x-6,rp.y); this.ctx.lineTo(rp.x+6,rp.y);
+        this.ctx.moveTo(rp.x,rp.y-6); this.ctx.lineTo(rp.x,rp.y+6); this.ctx.stroke();
+        this.ctx.restore();
+      }
+    }
+  }
+  paint(s,w,h){
+    const pts=(s.pts||[]).map(p=>this.ptXY(p)).filter(Boolean);
+    if (!pts.length) return;
+    const c=this.ctx;
+    c.save();
+    const finished = this.shapes.indexOf(s)>=0;
+    const deleting = this.tool==='delete';
+    const hovered = deleting && finished && this.shapes.indexOf(s)===this.hoverDeleteIdx;
+    if (deleting){
+      // 删除模式：所有已存在画线亮红色边缘；鼠标附近的图形更粗更亮表示选中
+      c.strokeStyle = hovered ? '#ff2d20' : '#ff5046';
+      c.fillStyle   = hovered ? '#ff2d20' : '#ff5046';
+      c.lineWidth   = hovered ? 3.5 : 2.2;
+      c.shadowColor = '#ff2018'; c.shadowBlur = hovered ? 16 : 9;
+    } else {
+      c.strokeStyle='#ffd54f'; c.fillStyle='#ffd54f'; c.lineWidth=1.5;
+    }
+    c.font='12px Segoe UI, sans-serif';
+    if (!finished) c.globalAlpha=0.75;
+    if (s.kind==='hline'){
+      const y=pts[0].y; c.beginPath(); c.moveTo(0,y); c.lineTo(w,y); c.stroke();
+    } else if (s.kind==='line' && pts.length>=2){
+      const ext=this.extend(pts[0],pts[1],w,h,false);
+      c.beginPath(); c.moveTo(ext[0].x,ext[0].y); c.lineTo(ext[1].x,ext[1].y); c.stroke();
+    } else if (s.kind==='ray' && pts.length>=2){
+      const ext=this.extend(pts[0],pts[1],w,h,true);
+      c.beginPath(); c.moveTo(ext[0].x,ext[0].y); c.lineTo(ext[1].x,ext[1].y); c.stroke();
+    } else if (s.kind==='segment' && pts.length>=2){
+      c.beginPath(); c.moveTo(pts[0].x,pts[0].y); c.lineTo(pts[1].x,pts[1].y); c.stroke();
+    } else if (s.kind==='arrow' && pts.length>=2){
+      const a=pts[0],b=pts[1];
+      c.beginPath(); c.moveTo(a.x,a.y); c.lineTo(b.x,b.y); c.stroke();
+      const ang=Math.atan2(b.y-a.y,b.x-a.x), L=9;
+      c.beginPath(); c.moveTo(b.x,b.y);
+      c.lineTo(b.x-L*Math.cos(ang-0.45), b.y-L*Math.sin(ang-0.45));
+      c.lineTo(b.x-L*Math.cos(ang+0.45), b.y-L*Math.sin(ang+0.45));
+      c.closePath(); c.fill();
+    } else if (s.kind==='rect' && pts.length>=2){
+      const x0=Math.min(pts[0].x,pts[1].x),y0=Math.min(pts[0].y,pts[1].y);
+      c.strokeRect(x0,y0,Math.abs(pts[1].x-pts[0].x),Math.abs(pts[1].y-pts[0].y));
+    }
+    c.restore();
+  }
+  // 把 (a→b) 延长到画布左右边界；ray 只在 b 方向一侧延长
+  extend(a,b,w,h,ray){
+    const dx=b.x-a.x, dy=b.y-a.y;
+    if (Math.abs(dx)<1e-6) return ray?[a,{x:a.x,y:dy>=0?h:0}]:[{x:a.x,y:0},{x:a.x,y:h}];
+    const k=dy/dx;
+    const yAt=x=>a.y+k*(x-a.x);
+    if (ray){
+      const end = dx>=0 ? {x:w,y:yAt(w)} : {x:0,y:yAt(0)};
+      return [a,end];
+    }
+    return [{x:0,y:yAt(0)},{x:w,y:yAt(w)}];
+  }
+}
+
 class Panel {
   constructor(suffix, root, mode){
     this.sfx = suffix;
@@ -355,8 +943,7 @@ class Panel {
     this.mode = mode; // 'pool' | 'similar'
     this.q = id => this.root.querySelector('#' + id + this.sfx);
     this.chart=null; this.candle=null; this.vols=null; this.maSeries={};
-    this.chartTurn=null; this.turnSeries=null; this.ma5TurnSeries=null;
-    this.chartRank=null; this.rankSeries=null;
+    this.chartTurn=null; this.chartRank=null;  // 副图 series 统一由 this.sub[slot] 管理
     this.current=null; this.pool=[]; this.timeToIdx=new Map(); this.lastHoverTime=null;
     this.chipData=null; this.limitupCache=new Map(); this.loadSeq=0;
     this.hoverTimer=null; this.hoverPendingT=null; this.limitupSeq=0;
@@ -377,6 +964,8 @@ class Panel {
     this.suppressViewEmitUntil=0; // 装载数据期间（setData→程序化窗口）禁止广播默认可视范围
     this.pointerInside=false; this._hoverPct=null;
     this.groupTimeToIdx=new Map(); this.groupDates=[];
+    this.handMode=false;   // 抓手状态：无十字线/当日信息，数值钉在可视区最右K线
+    this.sub={ turn:{chart:null,series:[],primary:null,key:null}, rank:{chart:null,series:[],primary:null,key:null} };
     this.initCharts();
     this.bindEvents();
   }
@@ -409,7 +998,10 @@ class Panel {
       grid: { vertLines:{color:c.chartGrid}, horzLines:{color:c.chartGrid} },
       rightPriceScale: { borderColor:c.chartBorder },
       timeScale: { borderColor:c.chartBorder },
-      crosshair: { vertLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel}, horzLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel} }
+      crosshair: { mode:this.handMode?LightweightCharts.CrosshairMode.Hidden:LightweightCharts.CrosshairMode.Normal,
+        vertLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed,width:1},
+        horzLine:{color:c.chartCross,labelBackgroundColor:c.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed,width:1} },
+      handleScale:true
     };
     const charts=[this.chart,this.chartTurn,this.chartRank];
     const saved=charts.map(ch=>{ try { return ch?ch.timeScale().getVisibleLogicalRange():null; } catch(e){ return null; } });
@@ -485,10 +1077,11 @@ class Panel {
       if (ky == null || !isFinite(ky)) continue;
       const y = ky / kh * H;
       if (y < 48 || y > H) continue;
-      ctx.fillStyle = tc.chipGrid||'rgba(38,120,190,0.20)'; ctx.fillRect(trackX, y-2, trackW, 4);
+      // N=600 档后每档价格间距很小，条高压到 2px，区间才能分辨
+      ctx.fillStyle = tc.chipGrid||'rgba(38,120,190,0.20)'; ctx.fillRect(trackX, y-1, trackW, 2);
       const len = (chips[j]/maxChip) * trackW;
       ctx.fillStyle = (p <= m.close) ? 'rgba(255,66,56,0.88)' : tc.accent;
-      ctx.fillRect(trackX, y-2, len, 4);
+      ctx.fillRect(trackX, y-1, len, 2);
     }
     const ky50 = this.candle.priceToCoordinate(m.p50);
     const y50 = (ky50 != null && isFinite(ky50)) ? ky50/kh*H : null;
@@ -525,15 +1118,17 @@ class Panel {
     });
     const tEl = this.q('turn');
     this.chartTurn = chartOpts(tEl);
-    this.turnSeries = this.chartTurn.addHistogramSeries({ color:'#1e6f8f', priceLineVisible:false, title:'自由换手率%' });
-    this.ma5TurnSeries = this.chartTurn.addLineSeries({ color:'#f5c542', lineWidth:1, priceLineVisible:false, title:'5日均' });
     const rEl = this.q('rank');
     this.chartRank = chartOpts(rEl);
-    this.rankSeries = this.chartRank.addHistogramSeries({ color:'#395a7a', priceLineVisible:false, title:'排名分位' });
+    this.sub.turn.chart = this.chartTurn; this.sub.rank.chart = this.chartRank;
+    // 副图指标由各自下拉框选择（换手率/分位数/MACD/ATR），series 随选择重建
+    this.setSubIndicator('turn', subInd.turn);
+    this.setSubIndicator('rank', subInd.rank);
 
     // 第六轮修复：观察 chart-stack（宽度随侧栏收展/拖拽变化），不再观察宽度恒定的 #main
     new ResizeObserver(()=>{
       this.syncChartWidths();
+      if (this.drawLayer) this.drawLayer.redraw();
       if (this.lastHoverTime) this.activateAt(this.lastHoverTime, false, false, null);
     }).observe(this.q('chart-stack'));
     this.sizeChipCanvas();
@@ -545,19 +1140,34 @@ class Panel {
     [this.chart,this.chartTurn,this.chartRank].forEach(c=>c.subscribeCrosshairMove(p=>this.onCrosshair(p,c)));
     [this.chartTurn,this.chartRank].forEach(c=>c.timeScale().subscribeVisibleLogicalRangeChange(()=>{
       if (this.syncing.on || viewSync.on || Date.now()<viewSync.until || Date.now()<this.widthSyncUntil) return;
+      // 关键：setSubIndicator 重建 series 时，LWC 可能回调 null/非法 range，setVisibleLogicalRange 会抛错；
+      // 没有 finally 会让 syncing.on 永久卡在 true，导致后续三图联动与筹码钉位全被守卫拦截（副图/筹码被"固定"）。
       this.syncing.on = true;
-      this.chart.timeScale().setVisibleLogicalRange(c.timeScale().getVisibleLogicalRange());
-      this.syncing.on = false;
+      try {
+        const r = c.timeScale().getVisibleLogicalRange();
+        if (r && isFinite(r.from) && isFinite(r.to)) this.chart.timeScale().setVisibleLogicalRange(r);
+      } catch(e){}
+      finally { this.syncing.on = false; }
     }));
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+      // 画线覆盖层随缩放/平移重绘（用逻辑坐标重算屏幕位置）
+      if (this.drawLayer) this.drawLayer.redraw();
       if (this.syncing.on || viewSync.on || Date.now()<viewSync.until || Date.now()<this.widthSyncUntil) return;
+      // 抓手状态：拖动后把读数/筹码/涨停数值重新钉到当前可视区最右侧K线
+      if (this.handMode) this.activateRightEdge();
       this.syncing.on = true;
-      const range = this.chart.timeScale().getVisibleLogicalRange();
-      [this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range));
-      this.syncing.on = false;
+      try {
+        const range = this.chart.timeScale().getVisibleLogicalRange();
+        if (range && isFinite(range.from) && isFinite(range.to)) {
+          [this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range));
+        }
+      } catch(e){}
+      finally { this.syncing.on = false; }
       // 跨栏：主图缩放/拖动后，把当前可视日期范围广播给另一栏（按日期对齐，逻辑索引不通用）
       this.emitViewRange();
     });
+    // 画线层初始化（在图表面板就绪后）
+    this.initDrawLayer();
   }
 
   /* ---------- 跨栏视窗联动（按日期对齐） ---------- */
@@ -603,6 +1213,8 @@ class Panel {
     });
   }
   onPointerLeave(){
+    // 抓手模式的读数钉在最右K线，移出鼠标不清空
+    if (this.handMode) return;
     this.clearHoverVisuals();
     this.clearPeerHover(this);
   }
@@ -639,8 +1251,192 @@ class Panel {
     const pm=this.q('pool-mode');
     if (pm) pm.onchange=()=>this.setPoolMode(pm.value);
     this.bindChipResize();
+    this.bindSubResize();
+    ['turn','rank'].forEach(slot=>{
+      const sel=this.q('sub-ind-'+slot), btn=this.q('sub-set-'+slot);
+      if (sel) sel.value=subInd[slot];  // 回填持久化的指标选择，避免下拉显示与 series 不一致
+      if (sel) sel.onchange=()=>{
+        subInd[slot]=sel.value; saveSubInd();
+        panels.forEach(p=>{
+          const s=p.q('sub-ind-'+slot); if (s) s.value=subInd[slot];
+          p.setSubIndicator(slot, subInd[slot]);
+        });
+      };
+      if (btn) btn.onclick=()=>openIndParamModal(subInd[slot]);
+    });
   }
 
+  initDrawLayer(){
+    if (!this.q('draw-canvas')) return;
+    this.drawLayer = new DrawLayer(this);
+  }
+
+  /* ---------- 副图指标：按选择重建 series，切换下拉框即生效 ---------- */
+  setSubIndicator(slot, key){
+    const st=this.sub && this.sub[slot], chart=st && st.chart;
+    if (!chart || !IND_CHOICES.includes(key)) return;
+    st.series.forEach(s=>{ try { chart.removeSeries(s); } catch(e){} });
+    st.series=[]; st.primary=null; st.key=key;
+    // 固定最大纵坐标：用 LWC autoscaleInfoProvider 把整幅的价格范围钉在 [min, 固定max]；
+    // 不设该选项时保持原自动缩放口径，不改变 K 线显示口径。
+    const mx=indMax[key];
+    const scale=mx==null ? {} : {
+      autoscaleInfoProvider:()=>({ priceRange:{ minValue:indMinFor(key, this.current ? this.current.bars : []), maxValue:mx } })
+    };
+    const opt=o=>Object.assign({},o,scale);
+    if (key==='turn'){
+      st.series.push(chart.addHistogramSeries(opt({ color:'#1e6f8f', priceLineVisible:false, title:'自由换手率%' })));
+      st.series.push(chart.addLineSeries(opt({ color:'#f5c542', lineWidth:1, priceLineVisible:false, title:'5日均' })));
+    } else if (key==='rank'){
+      st.series.push(chart.addHistogramSeries(opt({ color:'#395a7a', priceLineVisible:false, title:'排名分位' })));
+    } else if (key==='macd'){
+      st.series.push(chart.addHistogramSeries(opt({ priceLineVisible:false, title:'MACD' })));
+      st.series.push(chart.addLineSeries(opt({ color:'#f5c542', lineWidth:1, priceLineVisible:false, title:'DIF' })));
+      st.series.push(chart.addLineSeries(opt({ color:'#60a5fa', lineWidth:1, priceLineVisible:false, title:'DEA' })));
+    } else if (key==='atr'){
+      st.series.push(chart.addLineSeries(opt({ color:'#e879f9', lineWidth:1, priceLineVisible:false, title:'ATR'+indParams.atr.n })));
+    }
+    st.primary=st.series[0]||null;
+    this.loadSubData();
+    // 重建 series 会重置副图可视窗口；立即按主图窗口重新对齐，避免副图被"固定"在全量范围。
+    // 同时抓手态把读数/筹码重新钉到最右 K 线。
+    this.resyncViewAfterSubChange();
+  }
+  resyncViewAfterSubChange(){
+    // 若上一次异常遗留 syncing.on=true，先解锁，否则所有联动守卫都会拦下本次同步
+    this.syncing.on=false;
+    const range=this.chart && this.chart.timeScale().getVisibleLogicalRange();
+    if (!range || !isFinite(range.from) || !isFinite(range.to)) return;
+    this.syncing.on=true;
+    try { [this.chartTurn,this.chartRank].forEach(c=>{ if(c) c.timeScale().setVisibleLogicalRange(range); }); }
+    catch(e){}
+    finally { this.syncing.on=false; }
+    if (this.handMode) this.activateRightEdge();
+  }
+  getIndData(key){
+    if (!this.indCache) this.indCache={};
+    // 缓存键包含当前参数：改参数后自动失效，避免仍显示旧参数算出的指标
+    const p=indParams[key], ck=key+(p?'|'+JSON.stringify(p):'');
+    if (!this.indCache[ck]) this.indCache[ck]=indicatorData(key, this.current ? this.current.bars : []);
+    return this.indCache[ck];
+  }
+  loadSubData(){
+    if (!this.current || !this.sub) return;
+    const bars=this.current.bars||[], sec=this.current.secondary||[], times=bars.map(b=>b.time);
+    ['turn','rank'].forEach(slot=>{
+      const st=this.sub[slot];
+      if (!st || !st.series.length) return;
+      if (st.key==='turn'){
+        st.series[0].setData(sec.filter(b=>b&&b.time!=null).map(b=>({time:b.time,value:b.fhsl??0,color:b.fhsl_ma5!=null?'#1e6f8f':'#253244'})));
+        if (st.series[1]) st.series[1].setData(sec.filter(b=>b&&b.fhsl_ma5!=null).map(b=>({time:b.time,value:b.fhsl_ma5})));
+      } else if (st.key==='rank'){
+        st.series[0].setData(sec.filter(b=>b&&b.time!=null).map(b=>({time:b.time,value:rankVal(b),
+          color:(b.rank_n&&b.rank_n<=Math.max(1,Math.round((b.rank_total||0)*0.05)))?'#e05252':'#395a7a'})));
+      } else if (st.key==='macd'){
+        const d=this.getIndData('macd');
+        const ok=x=>x.v!=null && isFinite(x.v);
+        st.series[0].setData(times.map((t,i)=>({t,v:d.hist[i]})).filter(ok).map(x=>({time:x.t,value:x.v,color:x.v>=0?'rgba(255,107,107,.85)':'rgba(38,166,154,.85)'})));
+        st.series[1].setData(times.map((t,i)=>({t,v:d.dif[i]})).filter(ok).map(x=>({time:x.t,value:x.v})));
+        st.series[2].setData(times.map((t,i)=>({t,v:d.dea[i]})).filter(ok).map(x=>({time:x.t,value:x.v})));
+      } else if (st.key==='atr'){
+        const d=this.getIndData('atr');
+        st.series[0].setData(times.map((t,i)=>({t,v:d.atr[i]})).filter(x=>x.v!=null&&isFinite(x.v)).map(x=>({time:x.t,value:x.v})));
+      }
+    });
+  }
+  subValue(slot, idx){
+    if (!this.current) return 0;
+    const b=this.current.secondary[idx]||{}, key=(this.sub&&this.sub[slot])?this.sub[slot].key:slot;
+    if (key==='turn') return b.fhsl??0;
+    if (key==='rank') return rankVal(b);
+    if (key==='macd') return this.getIndData('macd').dif[idx]??0;
+    if (key==='atr') return this.getIndData('atr').atr[idx]??0;
+    return 0;
+  }
+
+  /* ---------- 抓手状态：无十字虚线/当日信息，数值钉在可视区最右K线 ---------- */
+  setHandMode(on){
+    if (this.handMode===on) return;
+    this.handMode=on;
+    // LWC 枚举为 Normal/Magnet/Hidden（无 None）：抓手用 Hidden 彻底隐藏十字虚线与标签
+    const mode=on?LightweightCharts.CrosshairMode.Hidden:LightweightCharts.CrosshairMode.Normal;
+    const cs=chartThemeColors();
+    [this.chart,this.chartTurn,this.chartRank].forEach(c=>{
+      if (!c) return;
+      c.applyOptions({
+        crosshair:{ mode,
+          vertLine:{color:cs.chartCross,labelBackgroundColor:cs.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed,width:1},
+          horzLine:{color:cs.chartCross,labelBackgroundColor:cs.chartCrossLabel,style:LightweightCharts.LineStyle.Dashed,width:1} },
+        // 抓手态仍允许鼠标滚轮缩放；拖动平移由 handleScroll 负责，二者互不冲突
+      handleScale:true, handleScroll:true
+      });
+    });
+    if (on){
+      [this.chart,this.chartTurn,this.chartRank].forEach(c=>{
+        try { if (c.clearCrosshairPosition) c.clearCrosshairPosition(); else c.clearCrosshair(); } catch(e){}
+      });
+      this.cancelHoverTimer();
+      const lb=this.q('lhb-box'); if(lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+      this.activateRightEdge();
+    } else {
+      const t=this.lastHoverTime||this.rightEdgeTime();
+      if (t) this.activateAt(t,false,false,null,null,'pointer');
+    }
+  }
+  activateRightEdge(){
+    if (!this.handMode || !this.current) return;
+    const t=this.rightEdgeTime();
+    if (t) this.activateAt(t,false,false,null,null,'hand');
+  }
+
+  /* 副图高度拖动：把手贴在副图上边界（向上拖增高、向下拖降低），max-height 不变；下边界不响应拖动 */
+  bindSubResize(){
+    ['turn','rank'].forEach(slot=>{
+      const handle=this.q('sub-resize-'+slot), el=this.q(slot);
+      if (!handle || !el || handle.__bound) return;
+      handle.__bound=true;
+      const cs0=getComputedStyle(el);
+      const saved=subHeights[slot];
+      if (saved){
+        const cap=parseFloat(cs0.maxHeight)||260;
+        el.style.height=Math.min(saved,cap)+'px';
+      }
+      let active=false, startY=0, startH=0, raf=0;
+      const applySize=()=>{
+        if (raf) return;
+        raf=requestAnimationFrame(()=>{ raf=0; this.syncChartWidths(); if (this.drawLayer) this.drawLayer.redraw(); });
+      };
+      handle.addEventListener('pointerdown',e=>{
+        active=true; startY=e.clientY; startH=el.getBoundingClientRect().height;
+        handle.classList.add('dragging'); e.preventDefault(); e.stopPropagation();
+        try { handle.setPointerCapture(e.pointerId); } catch(_){}
+      });
+      handle.addEventListener('pointermove',e=>{
+        if (!active) return;
+        const cs=getComputedStyle(el);
+        const maxH=parseFloat(cs.maxHeight)||260, minH=parseFloat(cs.minHeight)||60;
+        // 上边界把手：向上拖（clientY 变小）增高，向下拖降低
+        const h=Math.max(minH,Math.min(maxH,startH-(e.clientY-startY)));
+        el.style.height=h+'px';
+        applySize();
+      });
+      const end=e=>{
+        if (!active) return;
+        active=false; handle.classList.remove('dragging');
+        try { handle.releasePointerCapture(e.pointerId); } catch(_){}
+        subHeights[slot]=el.getBoundingClientRect().height; saveSubHeights();
+        this.syncChartWidths();
+        if (this.drawLayer) this.drawLayer.redraw();
+      };
+      handle.addEventListener('pointerup',end);
+      handle.addEventListener('pointercancel',end);
+      // 双击恢复默认高度
+      handle.addEventListener('dblclick',e=>{
+        e.stopPropagation(); el.style.height='110px';
+        subHeights[slot]=110; saveSubHeights(); this.syncChartWidths();
+      });
+    });
+  }
   /* 筹码框拖动伸缩：拖动把手改右列宽度，保持三处左对齐与日期可见 */
   bindChipResize(){
     const handle=this.q('chip-resize'), col=this.q('right-col');
@@ -699,7 +1495,8 @@ class Panel {
     // 0.2s 防抖：涨停基因 + 龙虎榜悬浮信息同时加载
     this.hoverTimer = setTimeout(()=>{
       this.hoverTimer = null;
-      if (this.hoverPendingT === t){ this.renderSide(t); this.renderLhb(t); }
+      // 抓手模式不显示龙虎榜当日信息（数值取最右K线，且不弹当日悬浮框）
+      if (this.hoverPendingT === t){ this.renderSide(t); if (!this.handMode) this.renderLhb(t); }
     }, 200);
   }
   cancelHoverTimer(){
@@ -741,7 +1538,7 @@ class Panel {
   async renderLhb(t){
     const box=this.q('lhb-box');
     if (!box) return;
-    if (!showLhb || !this.current || !t){ box.classList.remove('show'); box.innerHTML=''; return; }
+    if (this.handMode || !showLhb || !this.current || !t){ box.classList.remove('show'); box.innerHTML=''; return; }
     const sym=this.current.symbol, key=sym+'|'+t, seq=++this.lhbSeq;
     // 金额格式化：统一标注实际展示单位（元 / 万元 / 亿元），绝不输出无单位裸数值
     const money=n=>{ if(n==null||!isFinite(Number(n))) return '-'; n=Number(n); const a=Math.abs(n);
@@ -870,13 +1667,12 @@ class Panel {
             this.chart.setCrosshairPosition((srcTurn||srcRank)?bar.close:hp,t,this.candle);
             // 需求1：本栏两副图横线恒落在鼠标所在交易日的当日数据点上，与当日读数对齐。
             // 保留第九轮跨栏验收：对栏（source==='peer'）的鼠标所在图类型对应副图取反算价格以保持同高度。
-            if (sec){
-              const isPeer=(source==='peer');
-              const turnY=(isPeer&&srcTurn&&isFinite(hp))?hp:(sec.fhsl??0);
-              const rankY=(isPeer&&srcRank&&isFinite(hp))?hp:rankVal(sec);
-              this.chartTurn.setCrosshairPosition(turnY,t,this.turnSeries);
-              this.chartRank.setCrosshairPosition(rankY,t,this.rankSeries);
-            }
+            const isPeer=(source==='peer');
+            const turnY=(isPeer&&srcTurn&&isFinite(hp))?hp:this.subValue('turn',idx);
+            const rankY=(isPeer&&srcRank&&isFinite(hp))?hp:this.subValue('rank',idx);
+            const tPrimary=this.sub.turn.primary, rPrimary=this.sub.rank.primary;
+            if (tPrimary) this.chartTurn.setCrosshairPosition(turnY,t,tPrimary);
+            if (rPrimary) this.chartRank.setCrosshairPosition(rankY,t,rPrimary);
           } finally { this.crosshairGuard=false; }
         }
       this.renderReadout(t,bar,sec);
@@ -892,12 +1688,15 @@ class Panel {
 
   hoverPrice(param, chart){
     if (!param||!param.point) return null;
-    const s=(chart===this.chartTurn&&this.turnSeries)||(chart===this.chartRank&&this.rankSeries)||this.candle;
+    const slot=(chart===this.chartTurn)?'turn':(chart===this.chartRank)?'rank':null;
+    const s=slot ? (this.sub[slot]&&this.sub[slot].primary) : this.candle;
     if (!s) return null;
     try { return s.coordinateToPrice(param.point.y); } catch(e){ return null; }
   }
   onCrosshair(param, chart){
     if (!this.current) return;
+    // 抓手模式不响应十字线移动：读数已钉在最右K线，不随鼠标变化
+    if (this.handMode) return;
     if (this.crosshairGuard) return;
     const realPointer=!!(param.sourceEvent&&param.point);
     if (!realPointer) return;
@@ -1035,9 +1834,10 @@ class Panel {
     try { if(this.candle) this.candle.setData([]); } catch(e){}
     MA_N.forEach(n=>{ try{ if(this.maSeries[n]) this.maSeries[n].setData([]); }catch(e){} });
     try { if(this.vols) this.vols.setData([]); } catch(e){}
-    try { if(this.turnSeries) this.turnSeries.setData([]); } catch(e){}
-    try { if(this.ma5TurnSeries) this.ma5TurnSeries.setData([]); } catch(e){}
-    try { if(this.rankSeries) this.rankSeries.setData([]); } catch(e){}
+    if (this.sub) ['turn','rank'].forEach(slot=>{
+      (this.sub[slot].series||[]).forEach(s=>{ try { s.setData([]); } catch(e){} });
+    });
+    this.indCache={};
     this.drawChips(null);
     this.updatePoolCurrent();
     return seq;
@@ -1061,6 +1861,8 @@ class Panel {
     }
     this.suppressViewEmitUntil=Date.now()+1200; // setData 的默认范围变化不得广播到对栏
     this.current=data;
+    this.indCache={};  // 换股/换周期后按新 bars 重算 MACD/ATR
+    if (this.drawLayer) this.drawLayer.bindSymbol(symbol, period);  // 画线层加载该股该周期的持久图形
     // 默认 current 规则的高亮同步：renderPool 先于 loadStock 执行时 current 尚为空，
     // 这里按实际加载的 symbol 校正 active，确保置顶总龙/首个股票的高亮与 K线信息区一致。
     this.q('pool-list').querySelectorAll('.item').forEach(it=>it.classList.toggle('active', it.dataset.sym===symbol));
@@ -1083,10 +1885,7 @@ class Panel {
     this.refreshLhbMarkers();  // 龙虎榜当日标注（series marker，随缩放平移跟随）
     MA_N.forEach(n=>this.maSeries[n].setData(data.bars.filter(b=>b['ma'+n]!=null).map(b=>({time:b.time,value:b['ma'+n]}))));
     this.applyMaVisibility();
-    const sec=data.secondary;
-    this.turnSeries.setData(sec.map(b=>({time:b.time,value:b.fhsl??0,color:b.fhsl_ma5!=null?'#1e6f8f':'#253244'})));
-    this.ma5TurnSeries.setData(sec.filter(b=>b.fhsl_ma5!=null).map(b=>({time:b.time,value:b.fhsl_ma5})));
-    this.rankSeries.setData(sec.map(b=>({time:b.time,value:rankVal(b),color:b.rank_n&&b.rank_n<=Math.max(1,Math.round((b.rank_total||0)*0.05))?'#e05252':'#395a7a'})));
+    this.loadSubData();  // 副图按当前下拉选择写入数据（换手率/分位数/MACD/ATR）
     let idx=data.bars.findIndex(b=>b.time===D);
     if (idx<0 && period!=='day'){
       const grp=period==='month'?D.slice(0,7):(()=>{const d=new Date(D+'T00:00:00');d.setDate(d.getDate()-d.getDay()+1);return localDate(d);})();
@@ -1108,7 +1907,7 @@ class Panel {
       const rightIdx=Math.max(0,Math.min(range.to,data.bars.length-1));
       const t=data.bars[rightIdx].time;
       if (t){
-        this.activateAt(t,true,false,null,null,'programmatic');
+        this.activateAt(t,!this.handMode,false,null,null,'programmatic');
         const redraw=()=>{const i=this.timeToIdx.get(t);if(i!=null)this.drawChips(i);};
         requestAnimationFrame(redraw);
         setTimeout(redraw,80);
@@ -1118,13 +1917,65 @@ class Panel {
 
   applyMaVisibility(){
     const on=maCfg[document.getElementById('period').value]||[];
-    MA_N.forEach(n=>this.maSeries[n].applyOptions({visible:on.includes(n)}));
+    // 右侧 MA 数值条目总开关：独立于曲线显隐。LWC v4.2 图内标签由 series.title 绘制，
+    // 仅设 lastValueVisible:false 不会隐藏 MA10/MA20 等标签，必须同时清空 title。
+    MA_N.forEach(n=>this.maSeries[n].applyOptions({
+      visible:on.includes(n),
+      lastValueVisible:maValVisible,
+      title:maValVisible ? ('MA'+n) : ''
+    }));
   }
+}
+
+/* 指标设置弹窗：每个指标都能设"固定最大坐标值"；MACD/ATR 另有周期参数 */
+function openIndParamModal(key){
+  if (!IND_CHOICES.includes(key)) return;
+  const def=IND_PARAM_DEFAULT[key] || {}, cur=indParams[key] || {};
+  const mask=document.createElement('div'); mask.className='ind-modal-mask';
+  const box=document.createElement('div'); box.className='ind-modal';
+  box.innerHTML='<h4>'+IND_NAMES[key]+' 设置</h4>'
+    + '<div class="row"><label for="ip-maxy">固定最大坐标值</label><input id="ip-maxy" type="number" min="0" step="any" placeholder="留空/0 = 自动" value="'+(indMax[key]==null?'':indMax[key])+'"></div>'
+    + Object.keys(def).map(p=>'<div class="row"><label for="ip-'+p+'">'+p+'</label><input id="ip-'+p+'" type="number" min="1" step="1" value="'+cur[p]+'"></div>').join('')
+    + '<div class="hint">留空或 0 表示随数据自动缩放；填入正数后副图最大 y 恒为该值（如分位数填 100）。</div>'
+    + '<div class="btns"><button type="button" class="cancel">取消</button><button type="button" class="ok">确定</button></div>';
+  mask.appendChild(box); document.body.appendChild(mask);
+  const close=()=>{ if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  box.querySelector('.cancel').onclick=close;
+  mask.onclick=e=>{ if (e.target===mask) close(); };
+  box.querySelector('.ok').onclick=()=>{
+    const next={}; let bad=false;
+    Object.keys(def).forEach(p=>{
+      const v=Number(box.querySelector('#ip-'+p).value);
+      if (!Number.isInteger(v)||v<=0) bad=true; else next[p]=v;
+    });
+    if (bad){ alert('周期参数必须为正整数'); return; }
+    const raw=String(box.querySelector('#ip-maxy').value).trim();
+    const mv=raw==='' ? null : Number(raw);
+    if (mv!=null && (!Number.isFinite(mv)||mv<0)){ alert('固定最大坐标值必须是正数或留空（自动）'); return; }
+    const nextMax=(mv==null||mv===0) ? null : mv;
+    if (Object.keys(def).length){ indParams[key]=next; saveIndParams(); }
+    indMax[key]=nextMax; saveIndMax();
+    panels.forEach(p=>{
+      ['turn','rank'].forEach(slot=>{
+        if (p.sub && p.sub[slot] && p.sub[slot].key===key) p.setSubIndicator(slot,key);
+      });
+      if (p.handMode) p.activateRightEdge();
+    });
+    close();
+  };
+  const first=box.querySelector('input'); if (first) first.focus();
 }
 
 function buildMaPanel(){
   const pop=document.getElementById('ma-pop');
   pop.innerHTML='';
+  // 均线右侧数值条目总开关（独立于曲线显隐，关闭后价格轴右侧无任何 MA 数值标签）
+  const valLabel=document.createElement('label');
+  valLabel.style.cssText='display:block;margin:0 0 8px;font-weight:600;';
+  const valCb=document.createElement('input'); valCb.type='checkbox'; valCb.checked=maValVisible;
+  valCb.onchange=()=>{ maValVisible=valCb.checked; saveMaVal(maValVisible); panels.forEach(p=>p.applyMaVisibility()); };
+  valLabel.append(valCb,document.createTextNode('显示右侧均线数值'));
+  pop.appendChild(valLabel);
   ['day','week','month'].forEach(p=>{
     const h=document.createElement('h4');
     h.textContent=p==='day'?'日线均线':(p==='week'?'周线均线':'月线均线');
@@ -1186,12 +2037,29 @@ function bindGlobal(){
 }
 
 document.getElementById('dt-title').textContent=D || '最新交易日';
-// 日期选择器：显示当前 D，选择后直达 /detail?dt=所选日期（不保留 single 参数）
+// 日期切换统一走既有方式：/detail?dt=所选日期（不保留 single 参数）
+function gotoDate(d){ if (d) location.href='/detail?dt='+d; }
 const dtPicker=document.getElementById('dt-picker');
 if (dtPicker){
   if (D) dtPicker.value=D;
-  dtPicker.onchange=()=>{ if (dtPicker.value) location.href='/detail?dt='+dtPicker.value; };
+  dtPicker.onchange=()=>gotoDate(dtPicker.value);
 }
+function updateDateNav(){
+  const prev=document.getElementById('dt-prev'), next=document.getElementById('dt-next');
+  if (!prev || !next) return;
+  let idx=tradeDates.indexOf(D);
+  if (idx<0) idx=tradeDates.length-1; // 无 dt 参数时视作最新交易日
+  const pd=tradeDates[idx-1] || '', nd=tradeDates[idx+1] || '';
+  prev.disabled=!pd; next.disabled=!nd;
+  prev.onclick=()=>gotoDate(pd);
+  next.onclick=()=>gotoDate(nd);
+}
+updateDateNav();
+// 复用既有 /api/counts 的交易日全集，无需新增后端接口
+fetch('/api/counts').then(r=>r.json()).then(rows=>{
+  tradeDates=(Array.isArray(rows)?rows:[]).map(x=>x.dt).filter(Boolean);
+  updateDateNav();
+}).catch(()=>{});
 buildMaPanel();
 bindGlobal();
 leftPanel=new Panel('',document.getElementById('panel-left'),'pool');

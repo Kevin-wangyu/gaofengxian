@@ -177,3 +177,33 @@ python app.py
 - **④ 无相似股清空**：原 similar 切换到无相似股基准时保留旧股 K线/readout/筹码/涨停基因造成残留。新增 `Panel.clearChart()`：`++loadSeq` 作废旧响应、清 current/chipData、清空 K线/MA/量/换手/排名 series、清 readout/lhb-box/筹码画布/涨停基因，info 显示"该基准股票当日无形态相似股"。切回有相似股基准正常恢复。
 - **⑤ build.duckdb 只读分析**（32.46GB / 34.85GB bytes，只读连接、零写入）：28 张表，`bw.dt/fw.dt` 范围 2016-01-04~2026-12-18、`cal` 到 2026-12-31。11 张 7769843 行的宽表是体积主因：`bw_valid`(42列)≈1965MB、`bw_rank2`(47列)≈1941MB、`bw_rank`(46列)≈1936MB、`bw_turn2`≈1922MB、`bw_turn`≈1863MB、`bw_sig2`≈1794MB、`bw_sig`≈1790MB，`bw_final`/`bw_ma`/`fw_ma`/`bw`/`fw` 次之；活跃块合计≈16GB，文件 33GB 说明含约一倍历史 checkpoint 未回收空间（中间表 CREATE OR REPLACE 反复重建留下旧版本块，`has_updates=0`、全部 persistent）。未删除/未修改任何文件。
 - 验证：`py_compile app.py` OK、`node --check` JS_SYNTAX_OK(52161字符)、`SETTINGS_JS_OK`；浏览器实测（会话 gfx-r30）逐项 DOM+截图：quantdb 3 接口 skipped、两框布局 180+460 无溢出、长名 ellipsis、三勾选联动（p1Hidden/p2Hidden/roDisplay）、相似池龙标 2 枚、无相似股清空→切回恢复；`verify_round9.py` RESULT PASS exit=0。quantdb 数据口径/build_shapes/原有 parquet 生成逻辑零改动。
+
+## 第30轮（K线左侧画线工具栏 + 自动吸附 + 永久保存）
+
+- 唯一业务文件 `web/detail.html`：在 `.kline` 内新增左侧悬停滑出的画线工具栏（`.draw-hotzone` 触发，`.draw-toolbar` 默认 `translateX(-100%)`，鼠标进入 `.open` 滑出、离开延时 160ms 收起），11 个工具（鼠标/直线/射线/水平线/线段/多段线/箭头/矩形/文字/删除/清空）与「自动吸附」勾选框。
+- 新增 `class DrawLayer`：透明覆盖画布存**逻辑坐标**（`li` 逻辑索引 + `price` 价格），缩放/平移时经 `logicalToCoordinate` / `priceToCoordinate` 重算并重绘，图形随 K 线同步，`candle.setData` 数据口径零改动；`.draw-canvas` 平时 `pointer-events:none`（仅绘制态 armed 时接收鼠标），不影响原有十字光标/tooltip。
+- 自动吸附：`resolvePoint()` 在吸附开启时取最近 bar 的 high/close/open/low 四价中与鼠标 y 最近者，返回 `{price,snapped:true}`；关闭时返回 `coordinateToPrice` 原始落点 `{snapped:false}`。删除用点到线段距离命中，清空带确认。
+- 永久保存：`localStorage` 键 `gfx_draw_v1|<symbol>|<period>`，新增/删除/清空即时落盘，切股切换、刷新页面自动恢复。
+- 实测缺陷修复两处：①`.draw-hotzone` 的 `mouseleave` 原用 `e.target` 判断恒真致工具栏永不隐藏 → 改延时 + `:hover` 检查；②两点类工具（直线/射线/线段/箭头/矩形）第二次点击原重置 draft 而非提交 → 改「第二次落点覆盖橡皮筋点后 `commitDraft()`」。
+- 验证：`node --check` 内联 JS_SYNTAX_OK(65800字符)、结构断言 OK；浏览器实测（会话 gfx-draw）：11 工具 title 齐全、8 种绘制工具全部落形、删除 8→7 / 清空→0 且落盘同步、吸附四价 high/close/open/low 全命中、关闭吸附落点=原始价(diff=0 且不等于任何 OHLC)、刷新后图形恢复、缩放后 x 399.9→314.1 跟随而价格不变、像素采样渲染确认；`verify_round9.py` RESULT PASS exit=0，原有 bars=1173/candle/readout 不受影响。
+
+## 第31轮（工具栏重排 + 删除模式 + 抓手 + 均线数值开关 + 筹码细化 + 副图指标选择）
+
+- 唯一业务文件 `web/detail.html`，K线数据/口径零改动（app.py、parquet、`/api/*` 均未动）。
+- **① 工具栏**：`.draw-toolbar` 由 translateX 滑出改为 `opacity 0→1` 渐显渐隐（transition .35s，配 pointer-events 切换），gap 8px、按钮 32×32 SVG 图标；去掉多段线/文字，新增抓手并置于最前，保留鼠标/直线/射线/水平线/线段/箭头/矩形/删除/清空与吸附勾选。
+- **② 自动收手 + 删除模式**：水平线单击提交、两点工具第二次落点覆盖橡皮筋点后 `commitDraft()`，提交统一 `setTool('cursor')`；删除态 `.draw-canvas.deleting`（cursor:pointer），`DrawLayer.paint()` 用红色描边+发光，鼠标邻近 `hitTest()` 选中（阈值 10px，矩形内部 d=0），点击 `deleteShape()` 即时落盘。
+- **③ 抓手**：`setTool('hand')` → `Panel.setHandMode(true)`；LWC 枚举无 `None`，实际用 `CrosshairMode.Hidden`（三图 mode=2）彻底隐藏十字虚线，`onCrosshair`/`onPointerLeave` 早退，清 lhb 悬浮框；读数、副图、筹码、涨停基因钉在**可视区最右 K 线**，主图可视范围变化自动 `activateRightEdge()` 跟随。抓手中 canvas `pointer-events:none`，仅拖动 K 线（`handleScale:false`、`handleScroll:true`）。
+- **④ 均线数值总开关**：均线设置弹窗顶部「显示右侧均线数值」，关闭时全部 MA series `lastValueVisible:false`，价格轴右侧无任何 MA 标签；独立于曲线显隐，localStorage `gfx_ma_val_v1`。
+- **⑤ 筹码细化**：`computeChips()` 价格档 N 200→600，条高 4px→2px，区间更细且不再糊成一片。
+- **⑥ 副图指标**：两副图左上下拉可选 换手率/换手率分位数/MACD/ATR，`Panel.setSubIndicator(slot,key)` 重建 series，`getIndData()` 按 bars 缓存 EMA/RMA；齿轮弹窗改参数（MACD short/long/m=12/26/9，ATR n=14），localStorage `gfx_sub_ind_v1`、`gfx_ind_params_v1`。修复刷新后下拉显示与 series 不一致（bindEvents 回填 `sel.value=subInd[slot]`）。
+- 验证：`node --check` 内联 JS_SYNTAX_OK；`verify_round9.py` RESULT PASS；浏览器实测（会话 gfx-r10-2d5f67d14d11）：渐显渐隐/10 按钮全 SVG、画线自动回 cursor、删除红色发光 21/21 像素采样+悬停选中+点击删除、抓手 mode=2 且读数随最右 K 线从 2019-11-06→2016-11-01、lhb 不弹、MA 数值关/开持久、筹码 600 档、MACD/ATR 切换与参数 5/10/5 落盘刷新一致；截图 `verify_r10_detail.png`/`verify_r10_toolbar.png`。
+
+## 第32轮（画线删除整线命中 / 画线时滚轮缩放 / 副图可拖高度 / 固定最大纵坐标 / 情绪周期与温度计独立）
+
+- 唯一业务文件 `web/detail.html`；`app.py`、parquet、`/api/*` 与 K 线口径零改动。Python 验证统一用 conda `stock` 环境 `D:\Softwares\miniconda3\envs\stock\python.exe`。
+- **① 删除整线命中**：`DrawLayer.hitTest()` 按 kind 处理——hline 全宽命中；line/ray 用点到直线（射线限起点方向）距离判定，不再局限于两端点之间；矩形/多段线沿用原逻辑。浏览器实测：水平线在远离设立点处可删除、直线在过第二点的延长线上可删除。
+- **② 画线时滚轮缩放**：`bindCanvas()` 在 `#draw-canvas` 上捕获 `wheel`，按 `WHEEL_SCALE` 倍率转译为主图 `timeScale().setVisibleLogicalRange()`，并 `preventDefault()` 阻止页面滚动；canvas 只在 armed 时 `pointer-events:auto`，滚轮转译不影响落点/吸附。实测滚轮 span 495→449.9 后仍可正常落形。
+- **③ 副图拖动高度**：新增 `.sub-resize` 把手（左右两栏各有 turn/rank 两个），`Panel.bindSubResize()` 支持拖动与双击复位 110px，高度写入 `gfx_sub_height_v1`；CSS `max-height:min(260px,35vh)`（620px 视口下实测上限 217px）并把 `.turn/.rank` 设为 `flex:0 0 auto`，多余空间由主图吸收。`syncChartWidths()` 在 applyOptions 前后保存并写回 logical range，拖动不压缩可视窗口；实测 110→217 封顶、双击复位、窗口 from/to 完全不变。
+- **④ 固定最大纵坐标**：每个指标（换手率/分位数/MACD/ATR）设置弹窗新增「固定最大坐标值」，存 `gfx_ind_max_v1`；`setSubIndicator()` 在 rebuild series 时挂 `autoscaleInfoProvider`，`priceScale()` 固定 `maxVisibleValue`/`minVisibleValue`。实测分位数设 100 后 `priceToCoordinate(100)=6.4`（顶部）、50→39.5，清空后恢复自适应。
+- **⑤ 情绪/温度独立**：日期选择器旁拆成 `.anchor-pill`、`.emotion-pill`、`.temp-pill` 三个兄弟空间；情绪周期按描述取 `EMOTION_COLORS`（冰点蓝/修复绿/升温黄绿/降温橙/退潮橙红/高潮红/混沌灰）作边框与 18% 底色；温度为 `.thermo` 温度计（10×20px 管体 + 内部 `.thermo-bar` + 右侧数值），阈值 `TEMP_LEVELS`：<20 ❄️蓝、<40 🌤️青、<60 🌱绿、<80 ☀️黄、<100 🌡️橙、≥100 🔥红，条长 = clamp(温度,0,100)%。实测 2025-11-05：情绪升温期黄底、☀️温度 63、bar fill=63%；无总龙头数据的 2019-01-08 两个 pill 隐藏。
+- 验证：`node --check` 内联 JS_SYNTAX_OK(84010 字符)；`verify_round9.py` RESULT PASS（conda stock / Python 3.12.16）；浏览器会话 gfx-r12c-2d5f67d14d11 逐项实测通过，截图 `verify_r12_detail.png`。
