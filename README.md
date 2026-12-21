@@ -2,6 +2,8 @@
 
 高科技蓝黑深海风格交互式投研看板。新首页为简洁搜索页（`/`）：六位代码或股票名称直达个股详情；功能盒首项进入「高收益分析」（`/analysis`，按两年一段展示 2016–2026 全市场 `max20_gt50` 股票数量曲线）；左下角设置提供主题风格、亮暗模式、数据更新、关于四模块。点击分析图某交易日进入详情（`/detail?dt=...`），查看当日股票池、TradingView 风格 K 线、可勾选的 5/10/20/30/60/120/250 日均线、前后复权切换、日/周/月切换、红涨绿跌三档亮暗覆盖，以及自由换手率与当日 5 日均换手率市场排名。搜索直达走单股态（`/detail?symbol=...&single=1`）：股池仅含该股，隐藏两股对比，其余展示/交互/数据口径与 D 日模式一致。
 
+> 项目检索索引：`docs/PROJECT_INDEX.md`（按 ID、路径、符号、关键词定位）；每次会话加载条例：`docs/SESSION_RULES.md`。
+
 ## 目录结构
 
 ```text
@@ -207,3 +209,50 @@ python app.py
 - **④ 固定最大纵坐标**：每个指标（换手率/分位数/MACD/ATR）设置弹窗新增「固定最大坐标值」，存 `gfx_ind_max_v1`；`setSubIndicator()` 在 rebuild series 时挂 `autoscaleInfoProvider`，`priceScale()` 固定 `maxVisibleValue`/`minVisibleValue`。实测分位数设 100 后 `priceToCoordinate(100)=6.4`（顶部）、50→39.5，清空后恢复自适应。
 - **⑤ 情绪/温度独立**：日期选择器旁拆成 `.anchor-pill`、`.emotion-pill`、`.temp-pill` 三个兄弟空间；情绪周期按描述取 `EMOTION_COLORS`（冰点蓝/修复绿/升温黄绿/降温橙/退潮橙红/高潮红/混沌灰）作边框与 18% 底色；温度为 `.thermo` 温度计（10×20px 管体 + 内部 `.thermo-bar` + 右侧数值），阈值 `TEMP_LEVELS`：<20 ❄️蓝、<40 🌤️青、<60 🌱绿、<80 ☀️黄、<100 🌡️橙、≥100 🔥红，条长 = clamp(温度,0,100)%。实测 2025-11-05：情绪升温期黄底、☀️温度 63、bar fill=63%；无总龙头数据的 2019-01-08 两个 pill 隐藏。
 - 验证：`node --check` 内联 JS_SYNTAX_OK(84010 字符)；`verify_round9.py` RESULT PASS（conda stock / Python 3.12.16）；浏览器会话 gfx-r12c-2d5f67d14d11 逐项实测通过，截图 `verify_r12_detail.png`。
+
+## 第33轮（模拟交易训练：首页入口 / 开始页 / 看板 / T+1 交易 / 存档 / 后台收益看板）
+
+- 改动文件：`web/home.html`、`web/simulator.html`（新增）、`sim_trade.py`（新增）、`app.py`（新增路由与接口）；`web/detail.html` 与 parquet/日线口径零改动，K线看板通过 iframe 复用。
+- 首页删「数据口径」，「个股查询」改「模拟交易训练」卡片并指向 `/simulator`。模拟训练为独立页面：开始页（开始档案 / 读取档案 / 设置占位）、初始弹窗（账户名、初始资金、印花税勾选与百分号换算、2020 年后随机起始日）、看板（iframe `/detail?dt=...`）、账户横条、可拖悬浮球与交易窗、后台看板。
+- 看板复用原 K线/副图/筹码/涨停基因/龙虎标注，注入覆写仅做 UI 层：返回改「返回开始页面」、隐藏两股对比、日期选择器禁用、上一日隐藏、下一日触发 `Sim.nextDay()` 推进交易日；股池注入「当日龙虎榜 / 当日游资榜 / 当日强势」筛选按钮，复用 `lhb_view`、`daily_bw_view` 既有口径，不改 parquet。
+- 数据结构：`data/sim_trade/profiles.json` 为档案索引（`id/name/initial_cash/stamp_rate/start_date/created_at/updated_at`）；每档 `data/sim_trade/{pid}.json` 存 `cash,position,trades,stock_stats,diamonds,last_date,today_buy`。`position` 含 `symbol/name/quantity/available/cost/last_price`；`trades` 每笔含 `id/date/side/symbol/name/quantity/price/amount/fee/stamp_tax/commission/cash_after/realized_pnl/diamonds_earned`。原子写、重启可恢复。
+- 交易规则：撮合价强制取服务端当日收盘价（前端伪造无效）；成交量必须 100 整数倍；手续费 = 成交额 ×（印花税 + 万分之一固定佣金）；买入扣现金并增加 `today_buy`，卖出可用量 = 持仓量 − 当日买入量（T+1）；一次只持一只股票；钻石按单只股票累计已实现收益每满 50% 得 1 枚（`floor(realized/buy_cost/0.5)`），多只累加。
+- 后台看板：`/api/sim/daily/{pid}` 逐交易日返回资产、收益、仓位、持仓、当日买卖与首日买入标记；ECharts 收益曲线 + 仓位柱，tooltip 显示日期/收益/资产/仓位/持仓与当日卖出；表格按股票与日期列持仓量、持仓金额、当日买入量、当日卖出量、卖出金额、盈亏、备注（首日「新买」/「当日卖出」）。看板左侧保留「收益展示 / 持仓明细 / 交易记录 / 数据统计」导航，后三项为「敬请期待」占位；「收益展示」内「← 返回看板」回到模拟交易看板，不影响存档。
+- 验证（conda stock）：`py_compile app.py sim_trade.py` OK；`node --check` 内联 JS OK（home/simulator/detail）；`verify_round9.py` RESULT PASS exit=0。后端实测：2643 交易日，创建/读取/删除多档、000001.SZ 2020-01-02 买 100 股（fee 0.43）、同日卖被 T+1 拒绝、2020-01-03 卖 realized 38.47、逐日资产 99999.57→100038.46；钻石测试 603392.SH 2020-04-29 买 12.60、2020-08-03 卖 288.61 得 43 枚。浏览器会话 `gfx-sim` 实测：首页卡片跳转、随机起始日、税 0.01→0.0001、股池 lhb 77/yz 66、量额联动（100 手→111368.21 元、10000 元→8 手、1/2→44 手/49002.01 元）、买入 4400 股 fee 9.80、T+1 拒绝、次日解锁后可卖 2200 股 fee 5.39、后台看板资产 104907.26 元 +4.91% 仓位 25.70%、多档读档与删档确认弹窗均通过。
+- 已知限制：语音语义筛选原未做；第41轮已补「条件选股」自然语言入口与只读选股后端，但项目无既有 AI 接入，接口/模型/鉴权为待填阻塞项（见文末）；一次只持一只股票（该限制已在第39轮解除，见文末）；后台看板其他入口为「敬请期待」占位。
+
+## 第34轮（8项修复：ATR对齐 / 模拟首页与日期 / 名称与股池 / 设置拖动 / K线颜色 / K线截断）
+
+- 改动文件：`web/detail.html`、`web/simulator.html`、`web/settings.js`、`web/settings.css`、`sim_trade.py`、`build_data.py`、`data/stocks.parquet`（名称回填）、`data/stock_name_fallback.json`（新增）；`app.py` 数据口径、parquet 日线字段零改动。
+- **① ATR 对齐**：`indicatorData` 的 ATR 改为按前 n 日（含当日）简单平均真实波幅，前 n-1 日为空白；`setSubIndicator` 为每个副图增加隐藏锚点 series，使副图时间轴起点与主图一致；参数弹窗内 n 即时生效。实测 2021-05-12 主/副图可见逻辑区间一致、logical 0 对齐，n=5 时副图标题与参数同步。
+- **② 模拟页首页按钮**：`simulator.html` 左上角新增 `#sim-home`「首页」按钮跳转 `/`。
+- **③ 名称回填**：`build_data.py` 构建 stocks 时用 LHB 名称 + `data/stock_name_fallback.json` 回填 208 只仅代码股票（如 002336.SZ→人乐退、600225.SH→退市卓朗）；缺流通股本的退市股（002336/600225 等）无换手率，前端按空值显示为「-」，不再误显示 0。
+- **④ 设置悬浮按钮拖动**：`settings.js` 增加 pointer 拖动、视口边界 clamp 与 localStorage `gfx_gset_fab_pos_v1` 持久化，5px 阈值区分点击；实测从 (22,558) 拖到 (102,574)，刷新后位置保持。
+- **⑤ 模拟日期/看板**：移除账户横条日期（`#board-date`）与 iframe 标题「个股详情」后的日期（`dt-title`），仅保留日期选择器；同时修正 `#dashboard` 被 fixed `#board` 遮挡的问题（fixed + z-index）。
+- **⑥ 股池修复**：`sim_trade.filter_pool` 龙虎/游资按代码去重（修复 2021-05-12 000625.SZ 重复），仅保留主板 `stocks_view` 内股票并补全名称/换手率（688050 等非主板不再出现），池子点击不再「数据加载异常」。
+- **⑦ 模拟 K 线截断**：`detail.html` 在 `_sim` 参数下按 D 截断 bars/secondary，后续 K 线为空；下一日推进后重载才显示下一日。
+- **⑧ K 线颜色设置**：`settings.js` 新增「K线颜色」模块（三层次 / 单层次），localStorage `gfx_kline_color_v1`，`gfx-settingschange` 广播；`detail.html` 的 `zoneColors` 在单层次时 alpha=1（仅亮），K线与成交量柱同步。
+- 验证：`node --check` 内联 JS 全部 OK；`py_compile app.py sim_trade.py build_data.py` OK；`verify_round9.py` RESULT PASS；浏览器会话 gfx-r35 逐项实测（ATR 参数 n=5 生效、拖动/保存、颜色 alpha 1 vs 0.32、002336 名称与空换手、sim 池无重复无 688050、首页跳转、日期移除、K线止于 2021-05-12 且次日推进为 05-13、看板正常显示）。
+
+## 第39轮（多股模拟交易 / 持仓面板 / 看板四 tab）
+
+- 改动文件：`sim_trade.py`、`web/simulator.html`、`verify_round39.py`（新增）、`README.md`、`docs/PROJECT_INDEX.md`；`app.py` 仅透传接口零改动，`web/detail.html` 零改动。
+- **多股持仓**：档案状态由单 `position` 升级为 `positions` 字典（按 symbol 独立成本/数量/浮盈），T+1 锁定 `today_buys[symbol]` 按股独立；旧档案缺字段自动迁移并保留 `position/today_buy` 兼容字段；资产、钻石、逐日序列 `holdings` 明细与持仓股池按多股计算。
+- **界面补全**：`simulator.html` 新增独立「持仓管理」悬浮球与面板（逐股统计、可卖/浮盈/收益率、一键「交易/卖出」指定股票并锁定交易窗），看板「持仓明细/交易记录/数据统计」三个 tab 全部实装，收益展示逐日表格按多股拆行展示。
+- 验证：`py_compile`/`node --check`/`verify_round39.py`/`verify_round9.py`/`verify_round35.py`/`verify_round36.py` 全 PASS；浏览器会话 gfx-r39-2d5f67d14d11 实测两只股票同时持仓、分股 T+1 解锁、独立卖出、看板四 tab 与逐日表展开；截图 `gfx_r39_positions.png`、`gfx_r39_dashboard.png`。
+
+## 第40轮（后台数据入口 / 统一返回看板）
+
+- 改动文件：`web/simulator.html`、`README.md`、`docs/PROJECT_INDEX.md`；后端与数据零改动。
+- **入口**：账户横条「后台看板」改为右上角「后台数据」（`margin-left:auto`），后台页标题同步为「后台数据 · 收益展示」。
+- **返回**：进入后台数据后左上角「首页」动态切换为「返回看板」（`Sim.setHomeMode`），点击调用 `Sim.closeDashboard()` 返回看板；删除后台四个卡片右上角的 `#dash-close`/`.dash-back` 共 4 个按钮，收益/持仓/交易/统计任意 tab 均可通过左上角返回看板；看板态左上角仍为「首页」并跳 `/`。
+- 验证：`node --check`/`py_compile`、`verify_round39/9/35/36` 全 PASS；浏览器会话 gfx-r40-2d5f67d14d11 实测按钮右上角定位、四个 tab 返回、看板态首页跳转，详见 `GFX-VERIFY-r40`。
+
+## 第41轮（曲线自适应粒度 / 条件选股 / 自选股）
+
+- 改动文件：`web/simulator.html`、`web/detail.html`、`app.py`、`filter_engine.py`（新增）、`docs/FILTER.md`（新增）、`verify_round40.py`（新增）、`README.md`、`docs/PROJECT_INDEX.md`；`sim_trade.py` 与 parquet 数据口径零改动。
+- **曲线粒度**：后台数据收益/资产/仓位三图共用局部聚合结果，按交易日点数 N 自适应：N≤120 按日、120<N≤500 按月、500<N≤1200 按半年、N>1200 按年；每组取组内最后交易日（期末快照），tooltip 标注快照粒度，`axisLabel.interval` 改 auto；逐日表、统计、汇总与 `/api/sim/daily` 仍保持全量口径。
+- **条件选股**：原「当日强势」入口改为「条件选股」，点击弹出自然语言搜索框；`docs/FILTER.md` 定义字段/运算符/JSON schema/只读边界，`filter_engine.py` 用白名单重建参数化 SELECT，服务端二次校验，禁止 AI 输出原生 SQL 与写操作；接口 `POST /api/sim/filter/plan` + `/run`，下一交易日按已保存计划重跑。
+- **AI 阻塞项**：项目内无已有 AI 接入，未虚构地址/模型/密钥；`GFX_AI_ENDPOINT`、`GFX_AI_MODEL`、`GFX_AI_API_KEY` 必须填写真实值。未配置时确定按钮返回 503 `AI_NOT_CONFIGURED` 并列出缺项，不返回默认条件或假结果；游资席位字段与混合 AND/OR 嵌套为已知筛选规则缺口，见 `docs/FILTER.md`。
+- **自选股**：股池项右侧 `＋/－` 按钮（`<button>` 不干扰 `measurePoolWidth`），localStorage 键 `gfx_watchlist_v1`，同源 iframe 共享；「持仓股」右侧新增「自选股」按钮，新增只读接口 `GET /api/watchlist/pool` 按 D 日返回自选股 `{symbol,name,fhsl}`，不写档案、不改 day_hits/持仓口径。
+- 验证：`py_compile app.py filter_engine.py sim_trade.py`、`node --check` simulator/detail 内联脚本、`verify_round40/39/9/35/36` 全 PASS；浏览器会话 gfx-r41-bbde1f8492a4 实测 27/247/1092/1703 点分别落日/月/半年/年档（x 轴点数 27/13/9/7），三图日期对齐；条件选股弹窗与 503 阻塞提示、结构化计划结果接入股池、自选股增删/四种展示方式/自选股池、右上角后台数据与左上角返回看板、多股持仓视图与资产均通过。

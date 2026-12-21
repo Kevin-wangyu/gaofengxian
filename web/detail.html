@@ -75,6 +75,16 @@
   .item:hover { background:color-mix(in srgb,var(--accent) 16%,transparent); }
   .item.active { background:var(--pill-bg); border-left:3px solid var(--cyan); padding-left:11px; }
   .item .code { color:var(--dim); font-family:Consolas,monospace; }
+  /* 持仓股池中已清仓但仍在 30 日保留期内的股票：灰色显示（仍可点击查看） */
+  .item.cleared { color:#6b7280; }
+  .item.cleared .code { color:#4b5563; }
+  .item.cleared:hover { background:rgba(107,114,128,.12); }
+  /* 自选股加号/减号：不参与 measurePoolWidth（用 <button> 而非 <span>） */
+  .item-info { display:flex; align-items:center; gap:8px; flex:1 1 auto; min-width:0; }
+  .item .watch-btn { flex:none; margin-left:6px; padding:1px 5px; font-size:11px; line-height:1.4;
+    border:1px solid var(--line); border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; }
+  .item .watch-btn:hover { color:var(--cyan); border-color:var(--accent); }
+  .item .watch-btn.watched { color:#33d778; border-color:#33d778; }
   .pool-title-sub { font-size:10px; color:var(--dim); font-weight:400; }
   .main { flex:1; display:flex; flex-direction:column; min-width:0; position:relative; }
   .info { height:30px; font-size:12px; color:var(--dim); padding:6px 16px 0; border-bottom:1px solid var(--line); }
@@ -326,11 +336,27 @@ let tradeDates = [];
 // 单股查询态：首页搜索进入，股池仅含当前股票，不加载 D 日命中池、不显示两股对比。
 const singleMode = params.get('single') === '1' && !!params.get('symbol');
 const singleSymbol = params.get('symbol') || '';
+// 模拟交易训练内嵌态（simulator iframe 带 _sim 参数）：K 线只渲染到 D 日，标题日期由日期选择器代替
+const SIM_CTX = params.has('_sim');
 let singlePool = [];
 // 页面任何渲染前的干净面板模板：两股对比右栏据此克隆，避免复制左栏已生成的图表 canvas DOM
 const PANEL_TEMPLATE = document.getElementById('panel-left').innerHTML;
 // zone2=亮 zone1=中亮 zone0=暗
 const POOL_MODES = ['both','name','code','collapsed'];
+// 自选股：UI 级收藏，与模拟档案/交易数据完全隔离；同源 iframe 共享 localStorage。
+const WATCH_KEY = 'gfx_watchlist_v1';
+function loadWatchlist(){
+  try { const a=JSON.parse(localStorage.getItem(WATCH_KEY)||'[]'); return Array.isArray(a)?a.filter(x=>typeof x==='string'):[]; }
+  catch(e){ return []; }
+}
+function saveWatchlist(list){ try { localStorage.setItem(WATCH_KEY,JSON.stringify(list)); } catch(e){} }
+function isWatched(sym){ return loadWatchlist().indexOf(sym)>=0; }
+function toggleWatch(sym){
+  const list=loadWatchlist(), i=list.indexOf(sym);
+  if(i>=0){ list.splice(i,1); saveWatchlist(list); return false; }
+  list.push(sym); saveWatchlist(list); return true;
+}
+window.Watchlist = { all:loadWatchlist, has:isWatched, toggle:toggleWatch };
 // 仅简称/仅代码/完全收起时按实际文本宽度定宽：列表文本或收起态当前股文本，留 38px 给 padding/边框/滚动余量。
 function measurePoolWidth(mode,panel){
   if (mode==='both') return 250;
@@ -360,9 +386,15 @@ function measurePoolWidth(mode,panel){
 const ZONE_RGB = { up:'255,31,45', down:'0,255,157' };   // K线 涨/跌 鲜色
 const VOL_RGB  = { up:'255,74,87', down:'77,255,184' };  // 成交量 涨/跌 鲜色
 const ZONE_ALPHA = { 2:1, 1:0.55, 0:0.32 };
+// K 线颜色层次：three=现有三层次（亮/中亮/暗），single=单层次（仅有亮，全部 alpha=1）
+const KLINE_COLOR_KEY = 'gfx_kline_color_v1';
+function loadKlineColorMode(){
+  try { return localStorage.getItem(KLINE_COLOR_KEY) === 'single' ? 'single' : 'three'; } catch(e){ return 'three'; }
+}
+let klineColorMode = loadKlineColorMode();
 function zoneColors(zone, isVol){
   const rgb = isVol ? VOL_RGB : ZONE_RGB;
-  const a = ZONE_ALPHA[zone] != null ? ZONE_ALPHA[zone] : ZONE_ALPHA[0];
+  const a = klineColorMode === 'single' ? 1 : (ZONE_ALPHA[zone] != null ? ZONE_ALPHA[zone] : ZONE_ALPHA[0]);
   return { up:`rgba(${rgb.up},${a})`, down:`rgba(${rgb.down},${a})` };
 }
 const MA_N = [5,10,20,30,60,120,250];
@@ -389,8 +421,10 @@ let maValVisible = loadMaVal();
 // 副图指标：两个副图各自独立选择；参数全局共享并持久化
 const SUB_IND_KEY = 'gfx_sub_ind_v1', IND_PARAM_KEY = 'gfx_ind_params_v1';
 const IND_CHOICES = ['turn','rank','macd','atr'];
-const IND_PARAM_DEFAULT = { macd:{short:12,long:26,m:9}, atr:{n:14} };
+const IND_PARAM_DEFAULT = { macd:{short:12,long:26,m:9}, atr:{n:14}, rank:{hotPct:95} };
 const IND_NAMES = { turn:'换手率', rank:'换手率分位数', macd:'MACD', atr:'ATR' };
+// 参数显示名：rank.hotPct = 分位≥该值的柱子标红（默认95，即原来的前5%）
+const PARAM_LABELS = { short:'短周期', long:'长周期', m:'信号平滑', n:'计算周期', hotPct:'标红分位阈值（%）' };
 function loadSubInd(){
   let o={}; try { o=JSON.parse(localStorage.getItem(SUB_IND_KEY)||'{}')||{}; } catch(e){}
   return { turn:IND_CHOICES.includes(o.turn)?o.turn:'turn', rank:IND_CHOICES.includes(o.rank)?o.rank:'rank' };
@@ -400,11 +434,13 @@ function saveSubInd(){ try { localStorage.setItem(SUB_IND_KEY, JSON.stringify(su
 function loadIndParams(){
   let o={}; try { o=JSON.parse(localStorage.getItem(IND_PARAM_KEY)||'{}')||{}; } catch(e){}
   const out={};
-  ['macd','atr'].forEach(k=>{
+  ['macd','atr','rank'].forEach(k=>{
     out[k]={};
     Object.keys(IND_PARAM_DEFAULT[k]).forEach(p=>{
       const v=Number(o[k] && o[k][p]);
-      out[k][p]=(Number.isInteger(v) && v>0) ? v : IND_PARAM_DEFAULT[k][p];
+      // hotPct 是分位阈值（1–100），其余为周期参数（正整数）
+      const ok = Number.isInteger(v) && v>0 && (p!=='hotPct' || v<=100);
+      out[k][p]= ok ? v : IND_PARAM_DEFAULT[k][p];
     });
   });
   return out;
@@ -612,7 +648,16 @@ function indicatorData(key,bars){
       const pc = i>0 ? bars[i-1].close : b.open;
       return Math.max(b.high-b.low, Math.abs(b.high-pc), Math.abs(b.low-pc));
     });
-    return { atr:rmaSeries(tr,p.n) };
+    // ATR(n)：最近 n 日真实波幅的简单平均（含当日）；前 n-1 日为 null，
+    // 由 loadSubData 输出空白点占位，保证副图时间轴与 K 线逐日对齐。
+    const atr=new Array(bars.length).fill(null);
+    let sum=0;
+    for (let i=0;i<tr.length;i++){
+      sum+=tr[i];
+      if (i>=p.n) sum-=tr[i-p.n];
+      if (i>=p.n-1) atr[i]=sum/p.n;
+    }
+    return { atr };
   }
   return {};
 }
@@ -965,6 +1010,8 @@ class Panel {
     this.pointerInside=false; this._hoverPct=null;
     this.groupTimeToIdx=new Map(); this.groupDates=[];
     this.handMode=false;   // 抓手状态：无十字线/当日信息，数值钉在可视区最右K线
+    this.simFull=null;     // 模拟交易：一次取全的完整K线，逐日揭示时不重复请求
+    this.simTrades=[];     // 模拟交易：当前档案成交记录，用于K线B/S标记与左上当日信息
     this.sub={ turn:{chart:null,series:[],primary:null,key:null}, rank:{chart:null,series:[],primary:null,key:null} };
     this.initCharts();
     this.bindEvents();
@@ -1296,6 +1343,11 @@ class Panel {
     } else if (key==='atr'){
       st.series.push(chart.addLineSeries(opt({ color:'#e879f9', lineWidth:1, priceLineVisible:false, title:'ATR'+indParams.atr.n })));
     }
+    // 隐藏锚点序列：把全部交易日写入副图时间轴（本身不参与缩放/绘制）。
+    // 前导空白点在 LWC 中不计入逻辑索引，会导致副图与 K 线错位；锚点保证逐日对齐。
+    st.anchor=chart.addLineSeries({ visible:false, priceLineVisible:false, lastValueVisible:false,
+      crosshairMarkerVisible:false, autoscaleInfoProvider:()=>null });
+    st.series.push(st.anchor);
     st.primary=st.series[0]||null;
     this.loadSubData();
     // 重建 series 会重置副图可视窗口；立即按主图窗口重新对齐，避免副图被"固定"在全量范围。
@@ -1326,22 +1378,42 @@ class Panel {
     ['turn','rank'].forEach(slot=>{
       const st=this.sub[slot];
       if (!st || !st.series.length) return;
+      const num=x=>x!=null && isFinite(x);
       if (st.key==='turn'){
-        st.series[0].setData(sec.filter(b=>b&&b.time!=null).map(b=>({time:b.time,value:b.fhsl??0,color:b.fhsl_ma5!=null?'#1e6f8f':'#253244'})));
-        if (st.series[1]) st.series[1].setData(sec.filter(b=>b&&b.fhsl_ma5!=null).map(b=>({time:b.time,value:b.fhsl_ma5})));
+        // 缺失换手率用空白点占位（不显示伪造的 0 柱），同时保证副图与 K 线日期轴逐日对齐
+        st.series[0].setData(times.map((t,i)=>{
+          const b=sec[i]||{};
+          if (!num(b.fhsl)) return {time:t};
+          return {time:t,value:b.fhsl,color:b.fhsl_ma5!=null?'#1e6f8f':'#253244'};
+        }));
+        if (st.series[1]) st.series[1].setData(times.map((t,i)=>{
+          const b=sec[i]||{};
+          return num(b.fhsl_ma5) ? {time:t,value:b.fhsl_ma5} : {time:t};
+        }));
       } else if (st.key==='rank'){
-        st.series[0].setData(sec.filter(b=>b&&b.time!=null).map(b=>({time:b.time,value:rankVal(b),
-          color:(b.rank_n&&b.rank_n<=Math.max(1,Math.round((b.rank_total||0)*0.05)))?'#e05252':'#395a7a'})));
+        const hot=Number(indParams.rank && indParams.rank.hotPct)||95;
+        st.series[0].setData(times.map((t,i)=>{
+          const b=sec[i]||{};
+          if (!(b.rank_n && b.rank_total)) return {time:t};
+          const rv=rankVal(b);
+          return {time:t,value:rv,
+            color:(rv>=hot)?'#e05252':'#395a7a'};
+        }));
       } else if (st.key==='macd'){
         const d=this.getIndData('macd');
-        const ok=x=>x.v!=null && isFinite(x.v);
-        st.series[0].setData(times.map((t,i)=>({t,v:d.hist[i]})).filter(ok).map(x=>({time:x.t,value:x.v,color:x.v>=0?'rgba(255,107,107,.85)':'rgba(38,166,154,.85)'})));
-        st.series[1].setData(times.map((t,i)=>({t,v:d.dif[i]})).filter(ok).map(x=>({time:x.t,value:x.v})));
-        st.series[2].setData(times.map((t,i)=>({t,v:d.dea[i]})).filter(ok).map(x=>({time:x.t,value:x.v})));
+        // 前导空值以空白点保留时间轴（原实现 filter 掉 null 会导致副图起点偏移、与 K 线日期错位）
+        st.series[0].setData(times.map((t,i)=>{
+          if (!num(d.hist[i])) return {time:t};
+          return {time:t,value:d.hist[i],color:d.hist[i]>=0?'rgba(255,107,107,.85)':'rgba(38,166,154,.85)'};
+        }));
+        st.series[1].setData(times.map((t,i)=>num(d.dif[i]) ? {time:t,value:d.dif[i]} : {time:t}));
+        st.series[2].setData(times.map((t,i)=>num(d.dea[i]) ? {time:t,value:d.dea[i]} : {time:t}));
       } else if (st.key==='atr'){
         const d=this.getIndData('atr');
-        st.series[0].setData(times.map((t,i)=>({t,v:d.atr[i]})).filter(x=>x.v!=null&&isFinite(x.v)).map(x=>({time:x.t,value:x.v})));
+        st.series[0].setData(times.map((t,i)=>num(d.atr[i]) ? {time:t,value:d.atr[i]} : {time:t}));
       }
+      // 锚点序列覆盖全部交易日，确保副图逻辑索引与 K 线完全一致
+      if (st.anchor) st.anchor.setData(times.map(t=>({time:t,value:0})));
     });
   }
   subValue(slot, idx){
@@ -1484,9 +1556,18 @@ class Panel {
     // 需求2：左上角当日信息显示当日涨跌幅（pct 由后复权收盘价计算）
     const pct = (bar.pct!=null && isFinite(bar.pct))
       ? `<br>涨跌 <b style="color:${bar.pct>=0?'#ff6b6b':'#26a69a'}">${bar.pct>=0?'+':''}${Number(bar.pct).toFixed(2)}%</b>` : '';
+    // 模拟交易：成交当日的买卖数量与价格，精确展示在该日左上角信息中
+    const trades = (this.simTrades||[]).filter(x=>x && this.current
+      && x.symbol===this.current.symbol && x.date===t);
+    const tradeHtml = trades.map(x=>{
+      const buy = x.side==='buy';
+      return `<br><span style="color:${buy?'#ff6b6b':'#26c6da'}">${buy?'买入':'卖出'}</span>`
+        + ` <b>${Number(x.quantity)||0} 股</b> @ <b>${f(x.price)}</b>`;
+    }).join('');
     this.q('readout').innerHTML = `<b>${t}</b>${zTxt} 读数` + pct + '<br>' + mas
       + (sec?`<br>换手 <b>${f(sec.fhsl)}%</b> · 5日均 <b>${f(sec.fhsl_ma5)}%</b>`
-        +`<br>排名 <b>${sec.rank_n ?? '-'}/${sec.rank_total ?? '-'}</b> · 分位 <b>${rankPct}%</b>`:'');
+        +`<br>排名 <b>${sec.rank_n ?? '-'}/${sec.rank_total ?? '-'}</b> · 分位 <b>${rankPct}%</b>`:'')
+      + tradeHtml;
   }
 
   scheduleLimitup(t){
@@ -1622,9 +1703,25 @@ class Panel {
   }
   async refreshLhbMarkers(){
     if (!this.candle) return;
+    const sym=this.current && this.current.symbol;
+    const bars=(this.current && this.current.bars)||[];
+    // 模拟交易成交标记：B 买 / S 卖，始终保留（不受龙虎榜开关影响）；同一日同向多笔只标一次。
+    const tradeMarkers=[];
+    const seenTrade=new Set();
+    (this.simTrades||[]).forEach(t=>{
+      if (!t || t.symbol!==sym || !bars.some(b=>b.time===t.date)) return;
+      const key=t.date+'|'+t.side;
+      if (seenTrade.has(key)) return;
+      seenTrade.add(key);
+      if (t.side==='buy') tradeMarkers.push({time:t.date, position:'belowBar', shape:'arrowUp', color:'#ff5252', size:2, text:'B'});
+      else if (t.side==='sell') tradeMarkers.push({time:t.date, position:'aboveBar', shape:'arrowDown', color:'#26c6da', size:2, text:'S'});
+    });
     const isLeader = !!(mainlineDay && mainlineDay.hit && leaderSymbol && this.current && this.current.symbol===leaderSymbol);
-    if (!showLhb && !isLeader){ try{this.candle.setMarkers([]);}catch(e){} return; }
-    const sym=this.current.symbol;
+    if (!showLhb && !isLeader){
+      tradeMarkers.sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+      try{this.candle.setMarkers(tradeMarkers);}catch(e){}
+      return;
+    }
     let lhbSet=new Set();
     if (showLhb){
       try {
@@ -1635,7 +1732,6 @@ class Panel {
         lhbSet=this.lhbDays;
       } catch(e){ lhbSet=new Set(); }
     }
-    const bars=this.current.bars||[];
     let markers=bars.filter(b=>lhbSet.has(b.time))
       .map(b=>({time:b.time, position:'aboveBar', shape:'circle', color:'#ffd54f', size:2, text:'龙'}));
     // 当日总龙头：红色圆圈龙标——沿用龙虎榜黄标的 shape/size/position，仅把圈改红并保留文字"龙"。
@@ -1644,9 +1740,84 @@ class Panel {
       markers = markers.filter(m=>m.time!==D);
       if (bars.some(b=>b.time===D)) markers.push({time:D, position:'aboveBar', shape:'circle', color:'#ff1744', size:2, text:'龙'});
     }
+    markers = markers.concat(tradeMarkers);
     // LightweightCharts 要求 markers 按 time 升序，否则整组被拒（红标曾被 push 到末尾导致静默丢失，只剩黄标）
     markers.sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
     try { this.candle.setMarkers(markers); } catch(e){ console.warn('setMarkers failed', e); }
+  }
+
+  // 模拟交易：注入当前档案成交记录；showDate 不为空时主动展示该日左上角信息。
+  simSetTrades(trades, showDate){
+    this.simTrades = Array.isArray(trades) ? trades : [];
+    if (this.current) this.refreshLhbMarkers();
+    if (this.lastHoverTime != null && this.current){
+      const idx=this.timeToIdx.get(this.lastHoverTime);
+      if (idx!=null) this.renderReadout(this.lastHoverTime, this.current.bars[idx], this.current.secondary[idx]||null);
+    }
+    if (showDate) this.simShowTrade(showDate);
+  }
+  simShowTrade(date){
+    if (!this.current || !date) return false;
+    const idx=this.timeToIdx.get(date);
+    if (idx==null) return false;
+    this.lastHoverTime=date;
+    this.renderReadout(date, this.current.bars[idx], this.current.secondary[idx]||null);
+    return true;
+  }
+
+  // 模拟交易：把一次取全的完整K线按新日期增量揭示（不重新请求 /api/stock，不整页刷新）。
+  simReveal(next){
+    if (!SIM_CTX || !this.current || !this.simFull || this.simFull.symbol!==this.current.symbol) return false;
+    const full=this.simFull;
+    let n=full.bars.length;
+    while (n>0 && full.bars[n-1].time > next) n--;
+    const oldLen=this.current.bars.length;
+    if (n<=oldLen) return false;
+    const oldRange=this.chart ? this.chart.timeScale().getVisibleLogicalRange() : null;
+    const bars=full.bars.slice(0,n), secondary=full.secondary.slice(0,n);
+    const meta={...(full.meta||this.current.meta||{})};
+    meta.total_days=n;
+    meta.lit_days=bars.filter(b=>b.lit).length;
+    meta.mid_days=bars.filter(b=>b.zone===1).length;
+    meta.hit_days=bars.filter(b=>b.hit).length;
+    this.suppressViewEmitUntil=Date.now()+1200;
+    this.current={...this.current, bars, secondary, meta};
+    this.timeToIdx=new Map(bars.map((b,i)=>[b.time,i]));
+    this.chipData=computeChips(bars,secondary);
+    this.indCache={};
+    this.lastHoverTime=null;
+    this.cancelHoverTimer();
+    this.q('readout').innerHTML='';
+    const lb=this.q('lhb-box'); if (lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+    const side=this.q('side-content');
+    if (side) side.innerHTML='<div class="empty" style="padding:8px;font-size:11px">涨停基因 · 悬停 K 线查看</div>';
+    this.limitupSeq=(this.limitupSeq||0)+1;
+    this.drawChips(null);
+    const period=document.getElementById('period').value, adj=document.getElementById('adj').value;
+    this.q('info').textContent=
+      `${this.current.symbol} ${this.current.name||''} · ${period} · ${adj==='backward'?'后复权':'前复权'} · `
+      +`共 ${meta.total_days} 日 · 亮区 ${meta.lit_days} 日 · 中亮 ${meta.mid_days||0} 日 · 命中 ${meta.hit_days} 日 · 拖动/滚轮查看其它日期`;
+    this.applyBarColors();
+    this.refreshLhbMarkers();
+    MA_N.forEach(k=>this.maSeries[k].setData(bars.filter(b=>b['ma'+k]!=null).map(b=>({time:b.time,value:b['ma'+k]}))));
+    this.applyMaVisibility();
+    this.loadSubData();
+    // 模拟持仓模式：视窗只向右扩展到最新一日(n-1)，左边界保持原位不被推移。
+    // 这样新增的下一日直接落在可视区最右侧、无需拖动即可看到；视窗内第一日K线也不会被裁掉。
+    // 旧逻辑用「旧窗口宽度」把左边界右移，会把首日挤出视窗；且判断条件
+    // oldRange.to >= oldLen-0.5 在 to 恰为最后一根时恒假，导致新增K线落在视窗外。
+    const from = oldRange && isFinite(oldRange.from) ? Math.max(0, Math.floor(oldRange.from)) : 0;
+    requestAnimationFrame(()=>{
+      this.viewEmitter=true;
+      this.syncing.on=true;
+      try {
+        this.syncChartWidths();
+        const nextRange={from, to:n-1};
+        [this.chart,this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(nextRange));
+      } catch(e){}
+      finally { this.syncing.on=false; this.viewEmitter=false; this.suppressViewEmitUntil=0; }
+    });
+    return true;
   }
 
   activateAt(t, syncCrosshair, showTip, point, hoverP, source, hoverChart){
@@ -1713,7 +1884,7 @@ class Panel {
     // 总龙头源数据无代码，leaderSymbol 由后端按名称解析；若不在命中池则补一条置顶。
     let view=this.pool.slice();
     const mlHit = mainlineDay && mainlineDay.hit && leaderSymbol;
-    const mlPinned = this.mode==='pool' && !singleMode && mlHit;
+    const mlPinned = this.mode==='pool' && !singleMode && mlHit && this.pinLeader!==false;
     let leaderInPool=false;   // 置顶总龙是否本就在当日 max20>50% 命中池内（沿用当前池判定，不改排序）
     if (mlPinned){
       const at=view.findIndex(x=>x.symbol===leaderSymbol);
@@ -1725,6 +1896,8 @@ class Panel {
     if (!view.length){ el.innerHTML=`<div class="empty">该日无符合要求股票</div>`; this.applyPoolMode(); this.updatePoolCurrent(); return; }
     el.innerHTML=view.map((s,i)=>{
       const active=(this.current && this.current.symbol===s.symbol) || (!this.current && i===0);
+      const isCleared=!!s.cleared;
+      const clearedTip=isCleared ? (' · 已清仓 '+(s.cleared_date||'')+'（灰色保留 30 日）') : '';
       let cells='';
       const code6=(s.symbol||'').split('.')[0].slice(0,6);
       const lhb=(showLhb && this.lhbDayCodes.has(code6))?'<span class="lhb-badge" title="当日龙虎榜上榜">龙</span>':'';
@@ -1739,14 +1912,26 @@ class Panel {
       if (this.poolMode==='name') cells=`<span>${s.name||''}${marks}</span>`;
       else if (this.poolMode==='code') cells=`<span class="code">${s.symbol}${marks}</span>`;
       else cells=`<span>${s.name||''}${marks}</span><span class="code">${s.symbol}</span>`;
-      return `<div class="item ${active?'active':''}" data-sym="${s.symbol}" title="自由换手率 ${f(s.fhsl)}%${s.sim!=null?' · 相似度 '+s.sim.toFixed(3):''}${(mlHit&&s.symbol===leaderSymbol)?' · 当日总龙头':''}">${cells}</div>`;
+      const watched=isWatched(s.symbol);
+      const watchBtn=`<button class="watch-btn${watched?' watched':''}" data-act="watch" title="${watched?'移出自选':'加入自选'}">${watched?'−':'＋'}</button>`;
+      return `<div class="item ${active?'active':''}${isCleared?' cleared':''}" data-sym="${s.symbol}" title="自由换手率 ${f(s.fhsl)}%${s.sim!=null?' · 相似度 '+s.sim.toFixed(3):''}${(mlHit&&s.symbol===leaderSymbol)?' · 当日总龙头':''}${clearedTip}"><div class="item-info">${cells}</div>${watchBtn}</div>`;
     }).join('');
-    el.querySelectorAll('.item').forEach(item=>item.onclick=()=>{
-      el.querySelectorAll('.item').forEach(x=>x.classList.remove('active'));
-      item.classList.add('active');
-      this.loadStock(item.dataset.sym);
-      // 左栏切股 → 右栏形态相似股池联动刷新
-      if (this.mode==='pool' && rightPanel && !singleMode) rightPanel.refreshSimilar(item.dataset.sym);
+    el.querySelectorAll('.item').forEach(item=>{
+      item.onclick=()=>{
+        el.querySelectorAll('.item').forEach(x=>x.classList.remove('active'));
+        item.classList.add('active');
+        this.loadStock(item.dataset.sym);
+        // 左栏切股 → 右栏形态相似股池联动刷新
+        if (this.mode==='pool' && rightPanel && !singleMode) rightPanel.refreshSimilar(item.dataset.sym);
+      };
+      const wb=item.querySelector('.watch-btn');
+      if(wb) wb.onclick=e=>{
+        e.stopPropagation();
+        const added=toggleWatch(item.dataset.sym);
+        wb.classList.toggle('watched',added);
+        wb.textContent=added?'−':'＋';
+        wb.title=added?'移出自选':'加入自选';
+      };
     });
     this.applyPoolMode();
     this.updatePoolCurrent();
@@ -1824,6 +2009,7 @@ class Panel {
   clearChart(){
     this.cancelHoverTimer();
     this.current=null;
+    this.simFull=null;
     this.chipData=null;
     this.lastHoverTime=null;
     const seq=++this.loadSeq;  // 使在途 loadStock 响应作废
@@ -1859,6 +2045,32 @@ class Panel {
       this.q('info').textContent=`${symbol} · 数据加载异常，请重试`;
       return;
     }
+    // 模拟交易内嵌态：先留存一次取全的完整K线；展示仍只保留到日期选择器选定日 D。
+    if (SIM_CTX && D){
+      this.simFull = {
+        symbol, name: data.name||'',
+        bars: data.bars.slice(), secondary: data.secondary.slice(),
+        meta: data.meta ? {...data.meta} : null,
+        anchor_pos: data.anchor_pos,
+      };
+    } else {
+      this.simFull = null;
+    }
+    // 模拟交易内嵌态：数据一次取全后，仅保留到日期选择器选定日 D 的 K 线/副图（D 之后全部不渲染）
+    if (SIM_CTX && D){
+      let n=data.bars.length;
+      while (n>0 && data.bars[n-1].time > D) n--;
+      if (n < data.bars.length){
+        data.bars=data.bars.slice(0,n);
+        data.secondary=data.secondary.slice(0,n);
+        if (data.meta){
+          data.meta.total_days=n;
+          data.meta.lit_days=data.bars.filter(b=>b.lit).length;
+          data.meta.mid_days=data.bars.filter(b=>b.zone===1).length;
+          data.meta.hit_days=data.bars.filter(b=>b.hit).length;
+        }
+      }
+    }
     this.suppressViewEmitUntil=Date.now()+1200; // setData 的默认范围变化不得广播到对栏
     this.current=data;
     this.indCache={};  // 换股/换周期后按新 bars 重算 MACD/ATR
@@ -1878,6 +2090,15 @@ class Panel {
     this.updatePoolCurrent();
     this.timeToIdx=new Map(data.bars.map((b,i)=>[b.time,i]));
     this.chipData=computeChips(data.bars,data.secondary);
+    // 点选/切换到一只股票后不再默认展示最右侧 K 线的当日信息、涨停基因与龙虎榜：
+    // 清空上一次的读数/悬浮框/侧栏与筹码日期条，保持“未悬停”态；
+    // 用户主动悬停/移动十字线/抓手等操作仍会触发 activateAt 正常展示。
+    this.cancelHoverTimer();
+    this.q('readout').innerHTML='';
+    const _lb=this.q('lhb-box'); if(_lb){ _lb.classList.remove('show'); _lb.innerHTML=''; }
+    const _side=this.q('side-content'); if(_side) _side.innerHTML='<div class="empty" style="padding:10px;font-size:11px">涨停基因 · 悬停 K 线查看</div>';
+    this.limitupSeq=(this.limitupSeq||0)+1;  // 作废上一只股票在途的涨停基因请求
+    this.drawChips(null);
     this.q('info').textContent=
       `${symbol} ${data.name||''} · ${period} · ${adj==='backward'?'后复权':'前复权'} · `
       +`共 ${data.meta.total_days} 日 · 亮区 ${data.meta.lit_days} 日 · 中亮 ${data.meta.mid_days||0} 日 · 命中 ${data.meta.hit_days} 日 · 拖动/滚轮查看其它日期`;
@@ -1904,14 +2125,6 @@ class Panel {
       try {
         [this.chart,this.chartTurn,this.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range));
       } finally { this.syncing.on=false; this.viewEmitter=false; this.suppressViewEmitUntil=0; }
-      const rightIdx=Math.max(0,Math.min(range.to,data.bars.length-1));
-      const t=data.bars[rightIdx].time;
-      if (t){
-        this.activateAt(t,!this.handMode,false,null,null,'programmatic');
-        const redraw=()=>{const i=this.timeToIdx.get(t);if(i!=null)this.drawChips(i);};
-        requestAnimationFrame(redraw);
-        setTimeout(redraw,80);
-      }
     });
   }
 
@@ -1927,7 +2140,7 @@ class Panel {
   }
 }
 
-/* 指标设置弹窗：每个指标都能设"固定最大坐标值"；MACD/ATR 另有周期参数 */
+/* 指标设置弹窗：每个指标都能设"固定最大坐标值"；MACD/ATR 另有周期参数，rank 可设标红分位阈值 */
 function openIndParamModal(key){
   if (!IND_CHOICES.includes(key)) return;
   const def=IND_PARAM_DEFAULT[key] || {}, cur=indParams[key] || {};
@@ -1935,8 +2148,9 @@ function openIndParamModal(key){
   const box=document.createElement('div'); box.className='ind-modal';
   box.innerHTML='<h4>'+IND_NAMES[key]+' 设置</h4>'
     + '<div class="row"><label for="ip-maxy">固定最大坐标值</label><input id="ip-maxy" type="number" min="0" step="any" placeholder="留空/0 = 自动" value="'+(indMax[key]==null?'':indMax[key])+'"></div>'
-    + Object.keys(def).map(p=>'<div class="row"><label for="ip-'+p+'">'+p+'</label><input id="ip-'+p+'" type="number" min="1" step="1" value="'+cur[p]+'"></div>').join('')
-    + '<div class="hint">留空或 0 表示随数据自动缩放；填入正数后副图最大 y 恒为该值（如分位数填 100）。</div>'
+    + Object.keys(def).map(p=>'<div class="row"><label for="ip-'+p+'">'+(PARAM_LABELS[p]||p)+'</label><input id="ip-'+p+'" type="number" min="1" step="1" value="'+cur[p]+'"></div>').join('')
+    + '<div class="hint">'+(key==='rank' ? '标红阈值：分位 ≥ 该值的柱子标红（默认 95，即前 5%），范围 1–100。<br>' : '')
+    + '留空或 0 表示随数据自动缩放；填入正数后副图最大 y 恒为该值（如分位数填 100）。</div>'
     + '<div class="btns"><button type="button" class="cancel">取消</button><button type="button" class="ok">确定</button></div>';
   mask.appendChild(box); document.body.appendChild(mask);
   const close=()=>{ if (mask.parentNode) mask.parentNode.removeChild(mask); };
@@ -1946,9 +2160,9 @@ function openIndParamModal(key){
     const next={}; let bad=false;
     Object.keys(def).forEach(p=>{
       const v=Number(box.querySelector('#ip-'+p).value);
-      if (!Number.isInteger(v)||v<=0) bad=true; else next[p]=v;
+      if (!Number.isInteger(v)||v<=0 || (p==='hotPct'&&v>100)) bad=true; else next[p]=v;
     });
-    if (bad){ alert('周期参数必须为正整数'); return; }
+    if (bad){ alert('周期参数必须为正整数；标红分位阈值须在 1–100 之间'); return; }
     const raw=String(box.querySelector('#ip-maxy').value).trim();
     const mv=raw==='' ? null : Number(raw);
     if (mv!=null && (!Number.isFinite(mv)||mv<0)){ alert('固定最大坐标值必须是正数或留空（自动）'); return; }
@@ -2036,7 +2250,16 @@ function bindGlobal(){
   };
 }
 
-document.getElementById('dt-title').textContent=D || '最新交易日';
+if (SIM_CTX){
+  // 模拟交易：删除「个股详情」右侧的日期，只保留日期选择器中的日期
+  const dtTitle=document.getElementById('dt-title');
+  if (dtTitle){
+    if (dtTitle.previousSibling && dtTitle.previousSibling.nodeType===3) dtTitle.previousSibling.textContent='个股详情';
+    dtTitle.style.display='none';
+  }
+} else {
+  document.getElementById('dt-title').textContent=D || '最新交易日';
+}
 // 日期切换统一走既有方式：/detail?dt=所选日期（不保留 single 参数）
 function gotoDate(d){ if (d) location.href='/detail?dt='+d; }
 const dtPicker=document.getElementById('dt-picker');
@@ -2047,13 +2270,71 @@ if (dtPicker){
 function updateDateNav(){
   const prev=document.getElementById('dt-prev'), next=document.getElementById('dt-next');
   if (!prev || !next) return;
-  let idx=tradeDates.indexOf(D);
-  if (idx<0) idx=tradeDates.length-1; // 无 dt 参数时视作最新交易日
-  const pd=tradeDates[idx-1] || '', nd=tradeDates[idx+1] || '';
+  // 上一日/下一日只由交易日全集决定（严格早于/晚于 D 的最近交易日），与当前股票池是否有票无关；
+  // 非交易日起始日（如模拟档位 start_date 落在周末）也能定位到下一交易日。
+  let pd='', nd='';
+  if (!D && tradeDates.length){
+    pd=tradeDates[tradeDates.length-2] || '';
+  } else {
+    for (const d of tradeDates){
+      if (d < D) pd=d;
+      else if (d > D){ nd=d; break; }
+    }
+  }
   prev.disabled=!pd; next.disabled=!nd;
   prev.onclick=()=>gotoDate(pd);
   next.onclick=()=>gotoDate(nd);
+  // 模拟交易内嵌态：下一日由外壳 Sim 推进，可点击性与当前股票池解耦（池空也能点击）。
+  if (SIM_CTX && window.parent && window.parent !== window && window.parent.Sim){
+    next.disabled=false;
+    next.title='下一交易日（模拟推进）';
+    next.onclick=()=>window.parent.Sim.nextDay();
+  }
 }
+// 模拟交易外壳调用：只切换日期（非持仓池按新日期刷新股池时使用）
+async function simSetDate(next){
+  if (!next) return;
+  const changed = next !== D;
+  D = next;
+  const picker=document.getElementById('dt-picker'); if (picker) picker.value=D;
+  const title=document.getElementById('dt-title'); if (title) title.textContent=D;
+  updateDateNav();
+  if (changed){
+    await Promise.all([loadMainlineDay(), ...panels.map(p=>p.loadLhbDay())]);
+  }
+}
+// 持仓股池下一日：不刷新股池、不重新请求 /api/stock；在已缓存的完整K线上增量揭示新交易日
+async function simAdvanceDate(next){
+  if (!next) return false;
+  await simSetDate(next);
+  const p=leftPanel;
+  if (p && Array.isArray(p.pool)){
+    let changed=false;
+    const keep=[];
+    for (const it of p.pool){
+      if (!it || !it.cleared){ keep.push(it); continue; }
+      const cd=String(it.cleared_date||'').slice(0,10);
+      if (!cd){ changed=true; continue; }
+      const days=(Date.parse(next+'T00:00:00')-Date.parse(cd+'T00:00:00'))/86400000;
+      if (isFinite(days) && days>30){ changed=true; } else keep.push(it);
+    }
+    if (changed){
+      p.pool=keep;
+      p.renderPool(null, `模拟股池（${keep.length}）· 持仓股`);
+    }
+  }
+  let changed=false;
+  for (const panel of panels){
+    if (panel.current && panel.simReveal && panel.simReveal(next)) changed=true;
+  }
+  for (const panel of panels){
+    if (panel.current) panel.refreshLhbMarkers();
+    else if (panel.candle){ try{ panel.candle.setMarkers([]); }catch(e){} }
+  }
+  return changed;
+}
+window.simSetDate = simSetDate;
+window.simAdvanceDate = simAdvanceDate;
 updateDateNav();
 // 复用既有 /api/counts 的交易日全集，无需新增后端接口
 fetch('/api/counts').then(r=>r.json()).then(rows=>{
@@ -2079,6 +2360,11 @@ window.addEventListener('gfx-settingschange',e=>{
   if (e.detail.showReadout != null) showReadout = e.detail.showReadout;
   if (e.detail.showLhb1 != null) showLhb1 = e.detail.showLhb1;
   if (e.detail.showLhb2 != null) showLhb2 = e.detail.showLhb2;
+  if (e.detail.klineColorMode){
+    klineColorMode = e.detail.klineColorMode;
+    // applyTheme 会按新模式重设 K 线/成交量颜色并保留当前可视窗口
+    panels.forEach(p=>p.applyTheme());
+  }
   panels.forEach(p=>{
     p.setPoolMode(e.detail.poolMode);
     p.refreshLhbMarkers();

@@ -1,7 +1,9 @@
 /* 全局设置组件：三页共用，左下角常驻入口 + 弹窗 */
 .gset-fab { position:fixed; left:22px; bottom:20px; width:42px; height:42px; border-radius:50%;
   border:1px solid var(--card-border, var(--line)); background:var(--panel); color:var(--accent);
-  font-size:19px; cursor:pointer; box-shadow:0 6px 22px #0008; z-index:70; }
+  font-size:19px; cursor:grab; touch-action:none; user-select:none;
+  box-shadow:0 6px 22px #0008; z-index:70; }
+.gset-fab:active { cursor:grabbing; }
 .gset-fab:hover { border-color:var(--accent); }
 .gset-mask { display:none; position:fixed; inset:0; z-index:80; background:#000a;
   align-items:flex-end; justify-content:flex-start; padding:0 0 74px 20px; }

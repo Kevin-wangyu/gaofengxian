@@ -1,9 +1,11 @@
 *.duckdb
 
 __pycache__/
-docs/
+.vscode/
+
 logs/
 data/
 verify*
 *check*
 diag*
+_*

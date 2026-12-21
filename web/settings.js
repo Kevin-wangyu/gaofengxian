@@ -7,6 +7,8 @@
   const KEY_READOUT = 'gfx_show_readout_v1';
   const KEY_LHB1 = 'gfx_show_lhb1_v1';
   const KEY_LHB2 = 'gfx_show_lhb2_v1';
+  const KEY_KLINE_COLOR = 'gfx_kline_color_v1';
+  const KEY_FAB_POS = 'gfx_gset_fab_pos_v1';
   const POOL_OPTIONS = [
     ['both', '简称 + 代码'], ['name', '仅简称'], ['code', '仅代码'], ['collapsed', '完全收起']
   ];
@@ -29,10 +31,16 @@
   function getShowReadout() { return _flag(KEY_READOUT); }
   function getShowLhb1() { return _flag(KEY_LHB1); }
   function getShowLhb2() { return _flag(KEY_LHB2); }
+  // K 线颜色：three=现有三层次（亮/中亮/暗），single=单层次（仅有亮）
+  function getKlineColorMode() {
+    try { const v = localStorage.getItem(KEY_KLINE_COLOR); return v === 'single' ? 'single' : 'three'; }
+    catch (e) { return 'three'; }
+  }
   function emit() {
     window.dispatchEvent(new CustomEvent('gfx-settingschange', {
       detail: { poolMode: getPoolMode(), showLhb: getShowLhb(),
-                showReadout: getShowReadout(), showLhb1: getShowLhb1(), showLhb2: getShowLhb2() }
+                showReadout: getShowReadout(), showLhb1: getShowLhb1(), showLhb2: getShowLhb2(),
+                klineColorMode: getKlineColorMode() }
     }));
   }
 
@@ -61,13 +69,21 @@
       <div class="gset-row"><span>新打开页面时股票池默认样式</span>
         <select id="gset-pool-mode">${poolOpts}</select></div>
     </div>
-    <div class="gset-module"><h3>④ 信息框显示</h3>
+    <div class="gset-module"><h3>④ K 线颜色</h3>
+      <div class="gset-row"><span>颜色层次</span>
+        <select id="gset-kline-color">
+          <option value="three">三层次（亮 / 中亮 / 暗）</option>
+          <option value="single">单层次（仅有亮）</option>
+        </select></div>
+      <div class="gset-row"><span style="color:var(--dim);font-size:11px">三层次沿用现有涨跌强度（2/1/0 档），单层次全部使用最亮颜色。</span></div>
+    </div>
+    <div class="gset-module"><h3>⑤ 信息框显示</h3>
       <div class="gset-row"><label class="chk"><input type="checkbox" id="gset-readout-chk"> 左上角「当日信息框」</label></div>
       <div class="gset-row"><label class="chk"><input type="checkbox" id="gset-lhb-chk"> 显示龙虎榜标注与悬浮信息（总开关）</label></div>
       <div class="gset-row"><label class="chk"><input type="checkbox" id="gset-lhb1-chk"> 「龙虎榜信息框1」汇总/上榜原因</label></div>
       <div class="gset-row"><label class="chk"><input type="checkbox" id="gset-lhb2-chk"> 「龙虎榜信息框2」买卖席位表</label></div>
     </div>
-    <div class="gset-module"><h3>⑤ 数据更新</h3>
+    <div class="gset-module"><h3>⑥ 数据更新</h3>
       <div class="gset-row"><span id="gset-data-range">quantdb：加载中…</span>
         <button class="gset-act" id="gset-quantdb-btn">更新 quantdb</button></div>
       <div class="gset-path-row"><span>数据源路径</span>
@@ -82,7 +98,7 @@
         <select class="gset-path" id="gset-path-mainline" data-key="mainline" title="切换后总龙头更新读取此路径"></select></div>
       <div class="gset-msg" id="gset-update-msg"></div>
     </div>
-    <div class="gset-module"><h3>⑥ 关于</h3>
+    <div class="gset-module"><h3>⑦ 关于</h3>
       <div class="gset-about">投研可视化系统 · gaofengxian<br>
         仅主板股票 · 后复权研究展示，前复权仅用于 K 线切换 · 自由换手率取 instrument_detail.fHSL<br>
         龙虎榜来自 lhb-scraper/lhb_data，按日期 + 六位代码精确匹配；总龙头来自 mainline-scraper/mainline_data，按日期精确匹配。增量只检测目录新/变文件，不调用过时爬虫。</div>
@@ -182,12 +198,84 @@
       }).catch(e => { msgEl.textContent = '启动失败：' + e.message; if (btn) btn.disabled = false; });
   }
 
+  function clampFab(el, x, y) {
+    const r = el.getBoundingClientRect();
+    const maxX = Math.max(4, window.innerWidth - r.width - 4);
+    const maxY = Math.max(4, window.innerHeight - r.height - 4);
+    return [Math.min(Math.max(4, x), maxX), Math.min(Math.max(4, y), maxY)];
+  }
+  function restoreFabPos(el) {
+    try {
+      const p = JSON.parse(localStorage.getItem(KEY_FAB_POS) || 'null');
+      if (p && isFinite(p.x) && isFinite(p.y)) {
+        const [x, y] = clampFab(el, p.x, p.y);
+        el.style.left = x + 'px'; el.style.top = y + 'px';
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+      }
+    } catch (e) {}
+  }
+  function bindFabDrag(el) {
+    let dragging = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    el.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      dragging = true; moved = false; el._dragMoved = false;
+      sx = e.clientX; sy = e.clientY;
+      const r = el.getBoundingClientRect(); ox = r.left; oy = r.top;
+      try { el.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    el.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      moved = true;
+      const [x, y] = clampFab(el, ox + dx, oy + dy);
+      el.style.left = x + 'px'; el.style.top = y + 'px';
+      el.style.right = 'auto'; el.style.bottom = 'auto';
+    });
+    const end = e => {
+      if (!dragging) return;
+      dragging = false;
+      try { el.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (moved) {
+        el._dragMoved = true;
+        const r = el.getBoundingClientRect();
+        try { localStorage.setItem(KEY_FAB_POS, JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) })); } catch (err) {}
+      }
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    // 拖动结束的 click 不应触发打开设置
+    el.addEventListener('click', e => {
+      if (el._dragMoved) { e.preventDefault(); e.stopImmediatePropagation(); el._dragMoved = false; }
+    }, true);
+    window.addEventListener('resize', () => {
+      const r = el.getBoundingClientRect();
+      if (el.style.top) {
+        const [x, y] = clampFab(el, r.left, r.top);
+        el.style.left = x + 'px'; el.style.top = y + 'px';
+      }
+    });
+  }
+
+  function isEmbedded() {
+    try { return window.self !== window.top; } catch (e) { return true; }
+  }
+
   function init() {
     if (inited) return;
     inited = true;
+    // 模拟看板 iframe 内嵌态：全局设置入口由外壳页面唯一提供，
+    // 不在 iframe 内重复渲染悬浮按钮/弹窗，避免左下角出现两个设置按钮。
+    // GSettings 的读取型 API 仍然可用（localStorage 同源共享）。
+    if (isEmbedded()) return;
     document.body.insertAdjacentHTML('beforeend', html());
     msgEl = $('gset-update-msg');
-    $('gset-fab').onclick = () => { mask.classList.add('show'); applyThemeUI(); loadMeta(); };
+    restoreFabPos($('gset-fab'));
+    bindFabDrag($('gset-fab'));
+    $('gset-fab').onclick = () => {
+      if ($('gset-fab')._dragMoved) { $('gset-fab')._dragMoved = false; return; }
+      mask.classList.add('show'); applyThemeUI(); loadMeta();
+    };
     mask = $('gset-mask');
     mask.onclick = e => { if (e.target === mask) mask.classList.remove('show'); };
     $('gset-themes').onclick = e => {
@@ -199,6 +287,11 @@
     $('gset-pool-mode').value = getPoolMode();
     $('gset-pool-mode').onchange = e => {
       try { localStorage.setItem(KEY_POOL, e.target.value); } catch (err) {}
+      emit();
+    };
+    $('gset-kline-color').value = getKlineColorMode();
+    $('gset-kline-color').onchange = e => {
+      try { localStorage.setItem(KEY_KLINE_COLOR, e.target.value); } catch (err) {}
       emit();
     };
     $('gset-lhb-chk').checked = getShowLhb();
@@ -221,7 +314,7 @@
     applyThemeUI();
   }
 
-  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, emit,
+  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, emit,
     open: () => { const m = $('gset-mask'); if (m) { m.classList.add('show'); applyThemeUI(); loadMeta(); } } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

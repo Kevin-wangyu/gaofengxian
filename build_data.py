@@ -27,6 +27,8 @@ UA_GLOB = str(ROOT / r"1_kline_data\daily_unadjusted\dt=*\data.parquet")
 CAL_FILE = str(ROOT / r"2_base_sector\trading_calendar\trading_days.parquet")
 INST_FILE = str(ROOT / r"2_base_sector\instrument_detail\instrument_list.parquet")
 CAP_GLOB = str(ROOT / r"3_financial_data\capital\*.parquet")
+LHB_FILE = DATA / "lhb.parquet"
+NAME_FALLBACK_FILE = DATA / "stock_name_fallback.json"
 
 MAIN_PREFIX = r"^(000|001|002|003|600|601|603|605)"
 DB_FILE = str(DATA / "build.duckdb")
@@ -75,10 +77,29 @@ def main() -> None:
     else:
         con.execute("CREATE OR REPLACE TABLE cap_fill AS SELECT '' AS Symbol, 0::BIGINT AS ff WHERE false")
 
+    # 退市老股不在 instrument_list 快照中：用龙虎榜历史简称 + 静态兜底表补简洁名称。
+    # 只补 name，不改自由股本/行情/信号等任何口径。
+    name_pairs: dict[str, str] = {}
+    if LHB_FILE.exists():
+        for code, nm in con.execute(
+            f"SELECT code, arg_max(name, day) FROM read_parquet('{LHB_FILE}') "
+            "WHERE name IS NOT NULL AND trim(name) <> '' GROUP BY code"
+        ).fetchall():
+            if code and nm:
+                name_pairs[str(code)] = str(nm).strip()
+    if NAME_FALLBACK_FILE.exists():
+        for code, nm in json.loads(NAME_FALLBACK_FILE.read_text(encoding="utf-8")).items():
+            if code and nm and str(code) not in name_pairs:
+                name_pairs[str(code)] = str(nm).strip()
+    log(f"简称补齐候选={len(name_pairs)}")
+    con.execute("CREATE OR REPLACE TABLE name_fill (code VARCHAR, name VARCHAR)")
+    if name_pairs:
+        con.executemany("INSERT INTO name_fill VALUES (?, ?)", list(name_pairs.items()))
+
     con.execute(f"""
     CREATE OR REPLACE TABLE stocks AS
     SELECT h.symbol,
-           COALESCE(s.Name, h.symbol) AS name,
+           COALESCE(NULLIF(s.Name, ''), nf.name, h.symbol) AS name,
            s.J_start AS list_date,
            COALESCE(s.FreeLtgb, c.ff) AS free_shares,
            COALESCE(s.IsSTGP, '0') AS is_st,
@@ -86,6 +107,7 @@ def main() -> None:
     FROM hist h
     LEFT JOIN snap s ON s.Symbol = h.symbol
     LEFT JOIN cap_fill c ON c.Symbol = h.symbol
+    LEFT JOIN name_fill nf ON nf.code = split_part(h.symbol, '.', 1)
     """)
     n_stock = con.execute("SELECT count(*) FROM stocks").fetchone()[0]
     log(f"主板股票数={n_stock}")

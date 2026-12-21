@@ -359,6 +359,147 @@ def detail():
     return FileResponse(str(WEB / "detail.html"))
 
 
+@app.get("/simulator", response_class=HTMLResponse)
+def simulator():
+    """模拟交易训练：开始页 + 看板（iframe 复用 detail.html）+ 悬浮交易 + 后台看板。"""
+    return FileResponse(str(WEB / "simulator.html"))
+
+
+# ---------- 模拟交易接口 ----------
+import sim_trade  # noqa: E402  （放在路由之后，避免影响既有导入顺序）
+import filter_engine  # noqa: E402  条件选股：只读白名单查询 + AI 计划编译
+
+
+def _sim_error(e: Exception):
+    if isinstance(e, (ValueError, KeyError)):
+        raise HTTPException(400 if isinstance(e, ValueError) else 404, str(e))
+    if isinstance(e, RuntimeError):
+        raise HTTPException(409, str(e))
+    raise e
+
+
+@app.get("/api/sim/profiles")
+def api_sim_profiles():
+    return sim_trade.list_profiles()
+
+
+@app.post("/api/sim/profile")
+def api_sim_create(payload: dict):
+    try:
+        return sim_trade.create_profile(
+            payload.get("name"), payload.get("initial_cash"),
+            payload.get("stamp_rate", 0), payload.get("start_date"),
+        )
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.delete("/api/sim/profile/{pid}")
+def api_sim_delete(pid: str):
+    sim_trade.delete_profile(pid)
+    return {"ok": True}
+
+
+@app.get("/api/sim/profile/{pid}")
+def api_sim_get(pid: str, dt: str | None = None):
+    try:
+        return sim_trade.profile_snapshot(pid, dt)
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.post("/api/sim/order")
+def api_sim_order(payload: dict):
+    try:
+        return sim_trade.place_order(
+            payload.get("profile_id"), payload.get("date"), payload.get("side"),
+            payload.get("symbol"), payload.get("name"),
+            payload.get("quantity"), payload.get("price"),
+        )
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.get("/api/sim/next-date")
+def api_sim_next_date(dt: str = Query(...)):
+    return {"next": sim_trade.next_trade_date(dt)}
+
+
+@app.post("/api/sim/advance")
+def api_sim_advance(payload: dict):
+    try:
+        return sim_trade.advance_date(payload.get("profile_id"), payload.get("date"))
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.get("/api/sim/daily/{pid}")
+def api_sim_daily(pid: str):
+    try:
+        return sim_trade.daily_series(pid)
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.get("/api/sim/pool")
+def api_sim_pool(dt: str = Query(...), mode: str = Query("lhb"), profile_id: str | None = None):
+    try:
+        return sim_trade.filter_pool(dt, mode, profile_id)
+    except Exception as e:
+        _sim_error(e)
+
+
+@app.get("/api/watchlist/pool")
+def api_watchlist_pool(dt: str = Query(...), symbols: str = Query("")):
+    """自选股池：纯只读查询，不写档案、不改 day_hits / sim_trade 口径。"""
+    check_ready()
+    codes = []
+    for raw in symbols.split(","):
+        code = raw.strip().upper()
+        if re.fullmatch(r"\d{6}\.(SZ|SH|BJ)", code) and code not in codes:
+            codes.append(code)
+        if len(codes) >= 200:
+            break
+    if not codes:
+        return []
+    ph = ",".join("?" for _ in codes)
+    return rows(
+        f"SELECT s.symbol, s.name, b.fhsl FROM stocks_view s "
+        f"LEFT JOIN daily_bw_view b ON b.symbol=s.symbol AND b.dt=CAST(? AS DATE) "
+        f"WHERE s.symbol IN ({ph}) ORDER BY b.fhsl DESC NULLS LAST, s.symbol",
+        [dt] + codes,
+    )
+
+
+@app.post("/api/sim/filter/plan")
+def api_sim_filter_plan(payload: dict):
+    """自然语言 → 结构化筛选计划；AI 未配置时返回 503，不伪造默认条件。"""
+    check_ready()
+    query = str(payload.get("query") or "").strip()
+    dt = str(payload.get("dt") or "")
+    try:
+        return {"ok": True, "plan": filter_engine.ai_plan(query, dt)}
+    except filter_engine.FilterBlocked as e:
+        return JSONResponse({"ok": False, "code": e.code, "message": e.message,
+                             "missing": e.missing}, status_code=503)
+    except filter_engine.FilterError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.post("/api/sim/filter/run")
+def api_sim_filter_run(payload: dict):
+    """执行结构化计划：服务端二次校验后由白名单重建参数化只读 SELECT。"""
+    check_ready()
+    dt = str(payload.get("dt") or "")
+    try:
+        plan = filter_engine.validate_plan(payload.get("plan"), dt)
+        sql, params = filter_engine.build_query(payload.get("plan"), dt)
+        data = rows(sql, params)
+        return {"ok": True, "list": data, "count": len(data), "explain": plan["explain"]}
+    except filter_engine.FilterError as e:
+        raise HTTPException(422, str(e))
+
+
 # 搜索输入/股票名称的归一化：去掉全部空白与特殊符号，全角转半角、统一大写（A/a、Ａ→A 同价）。
 _SEARCH_CLEAN_RE = re.compile(r"[^0-9A-Z\u4e00-\u9fff]")
 _STOCK_CACHE: dict | None = None
