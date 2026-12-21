@@ -9,6 +9,7 @@
   const KEY_LHB2 = 'gfx_show_lhb2_v1';
   const KEY_KLINE_COLOR = 'gfx_kline_color_v1';
   const KEY_FAB_POS = 'gfx_gset_fab_pos_v1';
+  const KEY_AI = 'gfx_ai_config_v1';
   const POOL_OPTIONS = [
     ['both', '简称 + 代码'], ['name', '仅简称'], ['code', '仅代码'], ['collapsed', '完全收起']
   ];
@@ -36,6 +37,29 @@
     try { const v = localStorage.getItem(KEY_KLINE_COLOR); return v === 'single' ? 'single' : 'three'; }
     catch (e) { return 'three'; }
   }
+  function getAiConfig() {
+    try {
+      const c = JSON.parse(localStorage.getItem(KEY_AI) || 'null');
+      if (c && typeof c === 'object') return {
+        provider: String(c.provider || 'custom'),
+        baseUrl: String(c.baseUrl || ''),
+        apiKey: String(c.apiKey || ''),
+        model: String(c.model || '')
+      };
+    } catch (e) {}
+    return { provider: 'custom', baseUrl: '', apiKey: '', model: '' };
+  }
+  function saveAiConfig(cfg) {
+    try { localStorage.setItem(KEY_AI, JSON.stringify(cfg)); } catch (e) {}
+  }
+  function syncAiConfig() {
+    const cfg = getAiConfig();
+    if (!cfg.baseUrl || !cfg.apiKey) return;
+    fetch('/api/ai/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
+    }).catch(() => {});
+  }
+
   function emit() {
     window.dispatchEvent(new CustomEvent('gfx-settingschange', {
       detail: { poolMode: getPoolMode(), showLhb: getShowLhb(),
@@ -98,7 +122,21 @@
         <select class="gset-path" id="gset-path-mainline" data-key="mainline" title="切换后总龙头更新读取此路径"></select></div>
       <div class="gset-msg" id="gset-update-msg"></div>
     </div>
-    <div class="gset-module"><h3>⑦ 关于</h3>
+    <div class="gset-module"><h3>⑦ AI 配置（OpenAI 兼容）</h3>
+      <div class="gset-row"><span>提供商</span>
+        <input class="gset-input" id="gset-ai-provider" placeholder="自定义，例如 xdpool" autocomplete="off"></div>
+      <div class="gset-row"><span>基础 URL</span>
+        <input class="gset-input" id="gset-ai-base" placeholder="http://127.0.0.1:8383/v1" autocomplete="off"></div>
+      <div class="gset-row"><span>API 密钥</span>
+        <input class="gset-input" id="gset-ai-key" type="password" placeholder="Bearer Key" autocomplete="off"></div>
+      <div class="gset-row"><span>可用模型</span>
+        <select id="gset-ai-model"><option value="">请先获取模型</option></select>
+        <button class="gset-act" id="gset-ai-models">获取模型</button></div>
+      <div class="gset-row"><button class="gset-act" id="gset-ai-save">保存配置</button>
+        <span id="gset-ai-status" class="gset-ai-status"></span></div>
+      <div class="gset-note">配置仅保存在本浏览器 localStorage 与当前服务进程内存；密钥不会写入文件或日志。模型列表只来自网关 /models 实时返回。</div>
+    </div>
+    <div class="gset-module"><h3>⑧ 关于</h3>
       <div class="gset-about">投研可视化系统 · gaofengxian<br>
         仅主板股票 · 后复权研究展示，前复权仅用于 K 线切换 · 自由换手率取 instrument_detail.fHSL<br>
         龙虎榜来自 lhb-scraper/lhb_data，按日期 + 六位代码精确匹配；总龙头来自 mainline-scraper/mainline_data，按日期精确匹配。增量只检测目录新/变文件，不调用过时爬虫。</div>
@@ -257,6 +295,78 @@
     });
   }
 
+  function aiPayload() {
+    return {
+      provider: ($('gset-ai-provider').value || '').trim() || 'custom',
+      baseUrl: ($('gset-ai-base').value || '').trim(),
+      apiKey: ($('gset-ai-key').value || '').trim(),
+      model: ($('gset-ai-model').value || '').trim()
+    };
+  }
+  function aiStatus(text, bad) {
+    const el = $('gset-ai-status'); if (!el) return;
+    el.textContent = text || '';
+    el.style.color = bad ? 'var(--bad, #ff7a7a)' : 'var(--dim)';
+  }
+  function setModelOptions(models, selected) {
+    const sel = $('gset-ai-model'); if (!sel) return;
+    const opts = ['<option value="">请选择模型</option>'];
+    models.forEach(m => opts.push(`<option value="${String(m).replace(/"/g, '&quot;')}">${String(m)}</option>`));
+    sel.innerHTML = opts.join('');
+    if (selected && models.includes(selected)) sel.value = selected;
+  }
+  function loadAiConfigUI() {
+    const cfg = getAiConfig();
+    $('gset-ai-provider').value = cfg.provider;
+    $('gset-ai-base').value = cfg.baseUrl;
+    $('gset-ai-key').value = cfg.apiKey;
+    const models = cfg.model ? [cfg.model] : [];
+    setModelOptions(models, cfg.model);
+    aiStatus(cfg.baseUrl ? (cfg.model ? '已保存配置' : '已保存地址与密钥；请获取并选择模型') : '');
+    return cfg;
+  }
+  async function persistAiConfig(cfg) {
+    if (!cfg.baseUrl || !cfg.apiKey) { aiStatus('请先填写基础 URL 与 API 密钥', true); return false; }
+    saveAiConfig(cfg);
+    try {
+      const r = await fetch('/api/ai/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
+      }).then(x => x.json());
+      if (r && r.ok === false) throw new Error(r.message || '保存失败');
+      aiStatus(cfg.model ? '已保存；条件选股将使用此配置' : '已保存；请获取并选择模型');
+      return true;
+    } catch (e) {
+      aiStatus('保存失败：' + (e.message || '接口错误'), true);
+      return false;
+    }
+  }
+  function bindAiConfig() {
+    loadAiConfigUI();
+    $('gset-ai-models').onclick = async () => {
+      const cfg = aiPayload();
+      if (!cfg.baseUrl || !cfg.apiKey) { aiStatus('请先填写基础 URL 与 API 密钥', true); return; }
+      aiStatus('正在从网关获取模型…');
+      setModelOptions([], '');
+      try {
+        const r = await fetch('/api/ai/models', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
+        }).then(x => x.json());
+        if (!r.ok) throw new Error(r.message || '获取模型失败');
+        const models = Array.isArray(r.models) ? r.models : [];
+        setModelOptions(models, cfg.model);
+        aiStatus(`获取到 ${models.length} 个模型，请选择`);
+      } catch (e) {
+        setModelOptions(cfg.model ? [cfg.model] : [], cfg.model);
+        aiStatus('获取模型失败：' + (e.message || '接口错误'), true);
+      }
+    };
+    $('gset-ai-model').onchange = () => {
+      const cfg = aiPayload();
+      if (cfg.model) persistAiConfig(cfg);
+    };
+    $('gset-ai-save').onclick = () => persistAiConfig(aiPayload());
+  }
+
   function isEmbedded() {
     try { return window.self !== window.top; } catch (e) { return true; }
   }
@@ -311,10 +421,12 @@
     $('gset-lhb-btn').onclick = () => startUpdate('lhb');
     $('gset-ml-btn').onclick = () => startUpdate('mainline');
     bindPathSelects();
+    bindAiConfig();
+    syncAiConfig();
     applyThemeUI();
   }
 
-  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, emit,
+  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, getAiConfig, emit,
     open: () => { const m = $('gset-mask'); if (m) { m.classList.add('show'); applyThemeUI(); loadMeta(); } } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

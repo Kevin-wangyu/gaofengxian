@@ -219,7 +219,7 @@ python app.py
 - 交易规则：撮合价强制取服务端当日收盘价（前端伪造无效）；成交量必须 100 整数倍；手续费 = 成交额 ×（印花税 + 万分之一固定佣金）；买入扣现金并增加 `today_buy`，卖出可用量 = 持仓量 − 当日买入量（T+1）；一次只持一只股票；钻石按单只股票累计已实现收益每满 50% 得 1 枚（`floor(realized/buy_cost/0.5)`），多只累加。
 - 后台看板：`/api/sim/daily/{pid}` 逐交易日返回资产、收益、仓位、持仓、当日买卖与首日买入标记；ECharts 收益曲线 + 仓位柱，tooltip 显示日期/收益/资产/仓位/持仓与当日卖出；表格按股票与日期列持仓量、持仓金额、当日买入量、当日卖出量、卖出金额、盈亏、备注（首日「新买」/「当日卖出」）。看板左侧保留「收益展示 / 持仓明细 / 交易记录 / 数据统计」导航，后三项为「敬请期待」占位；「收益展示」内「← 返回看板」回到模拟交易看板，不影响存档。
 - 验证（conda stock）：`py_compile app.py sim_trade.py` OK；`node --check` 内联 JS OK（home/simulator/detail）；`verify_round9.py` RESULT PASS exit=0。后端实测：2643 交易日，创建/读取/删除多档、000001.SZ 2020-01-02 买 100 股（fee 0.43）、同日卖被 T+1 拒绝、2020-01-03 卖 realized 38.47、逐日资产 99999.57→100038.46；钻石测试 603392.SH 2020-04-29 买 12.60、2020-08-03 卖 288.61 得 43 枚。浏览器会话 `gfx-sim` 实测：首页卡片跳转、随机起始日、税 0.01→0.0001、股池 lhb 77/yz 66、量额联动（100 手→111368.21 元、10000 元→8 手、1/2→44 手/49002.01 元）、买入 4400 股 fee 9.80、T+1 拒绝、次日解锁后可卖 2200 股 fee 5.39、后台看板资产 104907.26 元 +4.91% 仓位 25.70%、多档读档与删档确认弹窗均通过。
-- 已知限制：语音语义筛选原未做；第41轮已补「条件选股」自然语言入口与只读选股后端，但项目无既有 AI 接入，接口/模型/鉴权为待填阻塞项（见文末）；一次只持一只股票（该限制已在第39轮解除，见文末）；后台看板其他入口为「敬请期待」占位。
+- 已知限制：语音语义筛选原未做；第41轮已补「条件选股」自然语言入口与只读选股后端，第42轮左下设置已支持 OpenAI 兼容配置并实时拉取模型，但 xdpool 网关实测时未启动、模型未选定，完整链路仍待用户启动网关并选模型（见文末）；一次只持一只股票（该限制已在第39轮解除，见文末）；后台看板其他入口为「敬请期待」占位。
 
 ## 第34轮（8项修复：ATR对齐 / 模拟首页与日期 / 名称与股池 / 设置拖动 / K线颜色 / K线截断）
 
@@ -256,3 +256,20 @@ python app.py
 - **AI 阻塞项**：项目内无已有 AI 接入，未虚构地址/模型/密钥；`GFX_AI_ENDPOINT`、`GFX_AI_MODEL`、`GFX_AI_API_KEY` 必须填写真实值。未配置时确定按钮返回 503 `AI_NOT_CONFIGURED` 并列出缺项，不返回默认条件或假结果；游资席位字段与混合 AND/OR 嵌套为已知筛选规则缺口，见 `docs/FILTER.md`。
 - **自选股**：股池项右侧 `＋/－` 按钮（`<button>` 不干扰 `measurePoolWidth`），localStorage 键 `gfx_watchlist_v1`，同源 iframe 共享；「持仓股」右侧新增「自选股」按钮，新增只读接口 `GET /api/watchlist/pool` 按 D 日返回自选股 `{symbol,name,fhsl}`，不写档案、不改 day_hits/持仓口径。
 - 验证：`py_compile app.py filter_engine.py sim_trade.py`、`node --check` simulator/detail 内联脚本、`verify_round40/39/9/35/36` 全 PASS；浏览器会话 gfx-r41-bbde1f8492a4 实测 27/247/1092/1703 点分别落日/月/半年/年档（x 轴点数 27/13/9/7），三图日期对齐；条件选股弹窗与 503 阻塞提示、结构化计划结果接入股池、自选股增删/四种展示方式/自选股池、右上角后台数据与左上角返回看板、多股持仓视图与资产均通过。
+
+## 第42轮（设置接入 OpenAI 兼容 AI / 游资榜净买入降序 / A股主板展台）
+
+- 改动文件：`app.py`、`filter_engine.py`、`sim_trade.py`、`web/settings.js`、`web/settings.css`、`web/home.html`、`web/showcase.html`（新增）、`verify_round42.py`（新增）、`README.md`、`docs/PROJECT_INDEX.md`；`web/detail.html`、`web/simulator.html` 零改动。
+- **① 左下设置 AI 配置**：`web/settings.js` 新增⑦「AI 配置（OpenAI 兼容）」模块，含提供商（默认 custom，可填 xdpool）、基础 URL（如 `http://127.0.0.1:8383/v1`）、API 密钥（password 框）、「获取模型」与模型下拉；配置存 localStorage `gfx_ai_config_v1` 并同步到服务进程内存。`filter_engine.py` 运行时配置优先、环境变量兜底；`GET/POST /api/ai/config` 只返回公开投影（密钥绝不下发）；`POST /api/ai/models` 实时请求网关 `/models` 取 `data[].id`，无默认/虚构模型；SSRF 防护（仅 http(s)、http 仅回环、禁 userinfo/查询串、响应体上限）。未选定模型时 `configured=false`，条件选股仍 503 阻塞、不伪造结果。
+- **② 游资榜排序**：`sim_trade.py::filter_pool` 的 `yz` 分支返回前按 `net`（净买入额，元）降序稳定排序，NULL 最后；其余池（lhb/limitup/holdings/watchlist）排序口径不变。
+- **③ A股主板展台**：`web/home.html` 高收益分析左侧新增「A股主板展台」卡片（三卡布局，窄屏自适应）；`app.py` 新增 `GET /showcase`；新建 `web/showcase.html` 用 iframe 复用 `detail.html`（顶部布局/K线/筹码/涨停基因一致），注入只读股池按钮条（全部/自选股/当日龙虎榜/当日游资榜/条件选股），无模拟账户/持仓 UI；`sim_trade.py` 新增 `all` 模式（当日全部主板股票，fhsl 降序）。展台「全部」展示当日全部股票，游资榜按②排序。
+- 验证：`py_compile`、`node --check`、`verify_round42/40/39/9/35/36` 全 PASS；浏览器会话 r42-2d5f67d14d11 实测：首页展台在最左、点击进入组合版面、`/showcase` 股票池 3193 只标题「展台股池（3193）· 全部」、游资榜 47 只严格降序（top 康强电子 258028874.45）、模拟训练游资榜 39 只降序、设置保存与密钥不回显、「获取模型」在网关未启动时友好报错且无伪造模型、条件选股弹窗与 503 阻塞、多股档案持仓 2 档/资产 1000518.74、后台数据导航与返回看板无回归。
+- **待用户处理**：启动 xdpool 网关（`http://127.0.0.1:8383/v1`）后，在左下设置点「获取模型」并选定模型，即可启用自然语言条件选股；当前不写死模型或伪造结果。`docs/FILTER.md` 的游资席位字段与嵌套 AND/OR 仍为已知筛选规则缺口。
+
+## 第43轮（展台三项修复：返回首页 / 自选股日期联动 / 相似股实现对齐）
+
+- 改动文件：`web/detail.html`、`web/showcase.html`、`README.md`、`docs/PROJECT_INDEX.md`；`app.py`、`sim_trade.py`、`filter_engine.py`、`web/simulator.html`、`web/home.html`、`web/index.html` 零改动；模拟交易训练、首页卡片布局、其他股池口径均未改动。
+- **① 返回首页**：`web/detail.html` 新增 `SHOWCASE_CTX = params.get('embed') === 'showcase'`；展台态（`embed=showcase`）将左上角链接文案改为「← 返回首页」、`href="/"`、`target="_top"`（跳出 iframe 整页回首页）。高收益分析路径 `/detail?dt=...`（无 embed 参数）保持原「← 返回高收益分析」→ `/analysis` 不变。实测点击展台返回链接后整页 URL 变为 `http://127.0.0.1:8765/`。
+- **② 自选股日期联动**：根因是展台 iframe 内 detail 的默认 `loadMainlineDay().then(()=>leftPanel.loadPool())`（`/api/day_hits`）与展台外壳 `applyFilter('watchlist')` 异步竞态，前者后到覆盖为「当日全部股票」。修复：展台态跳过 detail 默认 `loadPool`（股池完全由展台外壳注入）；`gotoDate()` 在展台态保留 `embed=showcase` 参数，iframe 重新加载后外壳按 `currentMode` 重新 `applyFilter`。实测自选股（3 只）切日期到 2026-12-17 后标题仍为「展台股池（3）· 自选股」、按钮 active 为自选股、3 只股票，无二次刷新。
+- **③ 两股对比相似股池对齐**：展台右栏相似股池复用 detail 的 `Panel('similar')` 实现（数据源 `/api/similar?dt=&symbol=`、sim≥0.8、标题「形态相似股池（N）· 基准 X · sim≥th」），不另起一套；`web/showcase.html` 的 `applyFilter` 在股池切换后调用 detail 既有的 `rightPanel.refreshSimilar()`，使右栏基准随展台股池联动（与高收益分析中左栏切股联动一致）。实测展台切「当日游资榜」后右栏基准由 002119.SZ 联动为 000678.SZ，格式与高收益分析路径一致。
+- 验证：`py_compile`（app/filter_engine/sim_trade）=0、`node --check`（detail/showcase 内联脚本）=0、`verify_round42/40/39/9/35/36` 全 PASS；浏览器会话 gfx-r43-2d5f67d14d11 实测三项修复与高收益分析路径无回归，详见 `GFX-VERIFY-r43`。

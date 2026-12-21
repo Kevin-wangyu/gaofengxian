@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A股主板展台</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg,#07111f);color:var(--txt,#dbeafe);font-family:inherit}
+  #sc-frame{width:100%;height:100%;border:0;display:block}
+  .sc-modal{display:none;position:fixed;inset:0;z-index:90;background:#000a;align-items:center;justify-content:center}
+  .sc-modal.show{display:flex}
+  .sc-dialog{width:min(520px,92vw);background:var(--panel,#0d1b2a);border:1px solid var(--accent,#33b5ff);
+    border-radius:12px;padding:18px 20px;box-shadow:0 18px 60px #000c}
+  .sc-dialog h2{margin:0 0 10px;font-size:16px;color:var(--accent,#33b5ff)}
+  .sc-dialog textarea{width:100%;min-height:90px;resize:vertical;background:var(--select-bg,var(--panel));
+    color:var(--txt);border:1px solid var(--line,#24405a);border-radius:6px;padding:9px;font-size:13px}
+  .sc-actions{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:10px}
+  .sc-actions button{border:0;border-radius:6px;padding:7px 14px;font-size:12px;cursor:pointer}
+  .sc-ok{background:var(--accent,#33b5ff);color:#05121f}
+  .sc-cancel{background:transparent;color:var(--txt);border:1px solid var(--line)!important}
+  .sc-msg{font-size:11px;color:var(--dim,#8aa4bd);margin-right:auto}
+</style>
+</head>
+<body>
+<iframe id="sc-frame" title="A股主板展台"></iframe>
+
+<div class="sc-modal" id="sc-filter-modal">
+  <div class="sc-dialog">
+    <h2>条件选股</h2>
+    <textarea id="sc-filter-query" placeholder="用自然语言描述选股条件，例如：换手率大于 10% 且收盘价高于 20 元"></textarea>
+    <div class="sc-actions">
+      <span class="sc-msg" id="sc-filter-msg"></span>
+      <button class="sc-cancel" id="sc-filter-cancel">取消</button>
+      <button class="sc-ok" id="sc-filter-ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<script src="/theme.js"></script>
+<script src="/settings.js"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const frame = $('sc-frame');
+  let currentMode = 'all';
+  let seq = 0;
+
+  async function fetchJson(url, options) {
+    const r = await fetch(url, options);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.message || ('请求失败：HTTP ' + r.status));
+    return j;
+  }
+  function frameDoc() { try { return frame.contentDocument; } catch (e) { return null; } }
+  function frameEval(expr) { try { return frame.contentWindow.eval(expr); } catch (e) { return null; } }
+  function currentDt() {
+    try {
+      const u = new URL(frame.contentWindow.location.href);
+      const d = u.searchParams.get('dt');
+      if (d) return d;
+    } catch (e) {}
+    const d = frameEval('D');
+    return d ? String(d) : '';
+  }
+  function frameReady() {
+    return frameEval('typeof leftPanel') === 'object' && !!frameEval('document.getElementById("pool-list")');
+  }
+  function watchSymbols() {
+    try {
+      return JSON.parse(localStorage.getItem('gfx_watchlist_v1') || '[]').filter(x => typeof x === 'string');
+    } catch (e) { return []; }
+  }
+  const LABEL = { all: '全部', watchlist: '自选股', lhb: '当日龙虎榜', yz: '当日游资榜', filter: '条件选股' };
+
+  async function applyFilter(mode, overrideList, overrideLabel) {
+    currentMode = mode;
+    const n = (seq = (seq || 0) + 1);
+    const dt = currentDt();
+    let list = overrideList || null;
+    try {
+      if (!list) {
+        if (mode === 'watchlist') {
+          const codes = watchSymbols();
+          list = codes.length
+            ? await fetchJson('/api/watchlist/pool?dt=' + encodeURIComponent(dt) + '&symbols=' + encodeURIComponent(codes.join(',')))
+            : [];
+        } else {
+          list = await fetchJson('/api/sim/pool?dt=' + encodeURIComponent(dt) + '&mode=' + encodeURIComponent(mode));
+        }
+      }
+    } catch (e) {
+      showFilterMessage(e.message || '股池加载失败');
+      return;
+    }
+    if (n !== seq) return;
+    const doc = frameDoc(); if (!doc) return;
+    doc.querySelectorAll('#sc-filters button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    const label = overrideLabel || LABEL[mode] || mode;
+    const title = '展台股池（' + list.length + '）· ' + label;
+    const first = list.length ? JSON.stringify(list[0].symbol) : null;
+    const js = '(async()=>{leftPanel.pinLeader=false;leftPanel.pool=' + JSON.stringify(list) + ';' +
+      'leftPanel.renderPool(null,' + JSON.stringify(title) + ');' +
+      (first ? 'await leftPanel.loadStock(' + first + ');' +
+        'if(typeof rightPanel!=="undefined"&&rightPanel&&document.getElementById("panel-right").style.display!=="none"){rightPanel.refreshSimilar(' + first + ');}'
+        : 'leftPanel.clearChart();') +
+      '})()';
+    try { await frameEval(js); } catch (e) {}
+  }
+
+  function injectBar() {
+    const doc = frameDoc(); if (!doc) return;
+    if (!doc.getElementById('sc-filters')) {
+      const style = doc.createElement('style');
+      style.textContent = '.sc-filters{display:flex;gap:6px;margin:4px 0 8px;flex-wrap:wrap}' +
+        '.sc-filters button{font-size:10px;padding:3px 8px;border:1px solid var(--line);border-radius:5px;' +
+        'background:var(--select-bg);color:var(--dim);cursor:pointer}' +
+        '.sc-filters button:hover,.sc-filters button.active{border-color:var(--accent);color:var(--accent)}';
+      doc.head.appendChild(style);
+      const bar = doc.createElement('div');
+      bar.className = 'sc-filters'; bar.id = 'sc-filters';
+      [['all', '全部'], ['watchlist', '自选股'], ['lhb', '当日龙虎榜'], ['yz', '当日游资榜'], ['filter', '条件选股']]
+        .forEach(([m, t]) => {
+          const b = doc.createElement('button');
+          b.textContent = t; b.dataset.mode = m;
+          b.onclick = () => m === 'filter' ? openFilter() : applyFilter(m);
+          bar.appendChild(b);
+        });
+      const pool = doc.getElementById('pool');
+      const head = pool && pool.querySelector('.pool-head');
+      if (head) head.after(bar);
+      else if (pool) pool.insertBefore(bar, pool.firstChild);
+    }
+    // 等 detail 的 leftPanel 初始化完成后再注入股池，避免与首屏 loadPool 竞态。
+    let tries = 0;
+    (function waitPanel() {
+      if (frameReady() || tries++ > 30) applyFilter(currentMode);
+      else setTimeout(waitPanel, 150);
+    })();
+  }
+
+  function showFilterMessage(text) { $('sc-filter-msg').textContent = text || ''; }
+  function openFilter() {
+    $('sc-filter-modal').classList.add('show');
+    showFilterMessage('');
+    $('sc-filter-query').focus();
+  }
+  function closeFilter() { $('sc-filter-modal').classList.remove('show'); }
+  async function submitFilter() {
+    const q = ($('sc-filter-query').value || '').trim();
+    if (!q) { showFilterMessage('请输入自然语言筛选条件'); return; }
+    const btn = $('sc-filter-ok'); btn.disabled = true;
+    showFilterMessage('正在解析条件…');
+    try {
+      const dt = currentDt();
+      const plan = await fetchJson('/api/sim/filter/plan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, dt: dt })
+      });
+      if (!plan.ok) throw new Error(plan.message || '条件解析失败');
+      const run = await fetchJson('/api/sim/filter/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: plan.plan, dt: dt })
+      });
+      closeFilter();
+      await applyFilter('filter', run.list, '条件选股' + (run.explain ? ' · ' + run.explain : ''));
+    } catch (e) {
+      showFilterMessage(e.message || '条件选股失败');
+    } finally { btn.disabled = false; }
+  }
+
+  $('sc-filter-cancel').onclick = closeFilter;
+  $('sc-filter-ok').onclick = submitFilter;
+  frame.addEventListener('load', injectBar);
+  (async function boot() {
+    try {
+      const m = await fetchJson('/api/meta');
+      frame.src = '/detail?dt=' + encodeURIComponent(m.date_max || '') + '&embed=showcase';
+    } catch (e) { frame.src = '/detail?embed=showcase'; }
+  })();
+})();
+</script>
+</body>
+</html>

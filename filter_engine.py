@@ -7,10 +7,12 @@ AI 接口地址 / 模型 / 鉴权均为待填项，未配置时不生成默认�
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +25,9 @@ AI_ENV_ENDPOINT = "GFX_AI_ENDPOINT"   # 完整 OpenAI 兼容 chat/completions UR
 AI_ENV_MODEL = "GFX_AI_MODEL"         # 实际模型名
 AI_ENV_KEY = "GFX_AI_API_KEY"         # Bearer 鉴权 Key
 AI_ENV_KEYS = (AI_ENV_ENDPOINT, AI_ENV_MODEL, AI_ENV_KEY)
+CONFIG_FIELDS = ("baseUrl", "apiKey", "model")
+_RUNTIME_AI_CONFIG: dict[str, str] = {}
+MAX_AI_RESPONSE_BYTES = 1_000_000
 
 
 class FilterError(ValueError):
@@ -232,9 +237,155 @@ def build_query(plan: dict, dt: str = ""):
     return sql, params
 
 
-def ai_config_missing() -> list[str]:
-    """只报告缺失的配置键名，绝不读取或回显密钥值。"""
-    return [k for k in AI_ENV_KEYS if not (os.environ.get(k) or "").strip()]
+def normalize_ai_config(config, require_model: bool = True) -> dict[str, str] | None:
+    """规范化前端配置；不完整时返回 None。绝不修改或记录密钥以外的字段。"""
+    if not isinstance(config, dict):
+        return None
+    base = str(config.get("baseUrl") or "").strip()
+    key = str(config.get("apiKey") or "").strip()
+    model = str(config.get("model") or "").strip()
+    if not base or not key or (require_model and not model):
+        return None
+    provider = str(config.get("provider") or "custom").strip() or "custom"
+    out = {"provider": provider, "baseUrl": base, "apiKey": key}
+    if model:
+        out["model"] = model
+    return out
+
+
+def set_runtime_ai_config(config) -> dict[str, str]:
+    """保存本次进程内的 AI 配置；模型未选时允许暂存，条件选股会继续阻塞。"""
+    cfg = normalize_ai_config(config, require_model=False)
+    if cfg is None:
+        raise FilterBlocked("AI_BAD_CONFIG", "配置缺少基础 URL 或 API 密钥，未保存。")
+    _RUNTIME_AI_CONFIG.clear()
+    _RUNTIME_AI_CONFIG.update(cfg)
+    return public_runtime_config()
+
+
+def get_runtime_ai_config() -> dict[str, str] | None:
+    return dict(_RUNTIME_AI_CONFIG) if _RUNTIME_AI_CONFIG else None
+
+
+def public_runtime_config() -> dict:
+    """只返回可公开字段；API 密钥永不出站到浏览器。"""
+    cfg = dict(_RUNTIME_AI_CONFIG)
+    return {
+        "provider": cfg.get("provider", ""),
+        "baseUrl": cfg.get("baseUrl", ""),
+        "model": cfg.get("model", ""),
+        "configured": all(cfg.get(k) for k in CONFIG_FIELDS),
+        "apiKeySet": bool(cfg.get("apiKey")),
+    }
+
+
+def _env_config() -> dict[str, str]:
+    return {
+        "provider": "env",
+        "baseUrl": os.environ.get(AI_ENV_ENDPOINT, "").strip(),
+        "apiKey": os.environ.get(AI_ENV_KEY, "").strip(),
+        "model": os.environ.get(AI_ENV_MODEL, "").strip(),
+    }
+
+
+def _effective_config(config=None, require_model: bool = True) -> dict[str, str]:
+    if config is not None:
+        cfg = normalize_ai_config(config, require_model=require_model)
+        if cfg is None:
+            cfg = normalize_ai_config(config, require_model=False) or {}
+            return cfg
+        return cfg
+    if _RUNTIME_AI_CONFIG:
+        return dict(_RUNTIME_AI_CONFIG)
+    return _env_config()
+
+
+def _missing_fields(cfg: dict[str, str] | None) -> list[str]:
+    if not cfg:
+        return list(CONFIG_FIELDS)
+    return [k for k in CONFIG_FIELDS if not cfg.get(k)]
+
+
+def ai_config_missing(config=None) -> list[str]:
+    """只报告缺失的配置键名；无显式配置且无运行时配置时保留环境变量键名。"""
+    if config is None and not _RUNTIME_AI_CONFIG:
+        return [k for k in AI_ENV_KEYS if not (os.environ.get(k) or "").strip()]
+    return _missing_fields(_effective_config(config, require_model=False))
+
+
+def _validate_base_url(base: str) -> str:
+    parsed = urllib.parse.urlparse(base.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise FilterBlocked("AI_BAD_URL", "基础 URL 必须是 http(s) 地址，且不能包含查询参数或用户信息。")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise FilterBlocked("AI_BAD_URL", "基础 URL 不能包含查询参数或用户信息。")
+    host = parsed.hostname.lower()
+    if parsed.scheme == "http":
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = host in ("localhost", "::1")
+        if not loopback:
+            raise FilterBlocked("AI_INSECURE_URL", "非本地地址必须使用 https；本地回环地址允许 http。")
+    return base.strip().rstrip("/")
+
+
+def _chat_endpoint(base: str) -> str:
+    if base.endswith("/chat/completions"):
+        return base
+    return base + "/chat/completions"
+
+
+def _request_json(url: str, api_key: str, payload: dict | None = None, timeout: int = 30) -> dict:
+    headers = {"Authorization": "Bearer " + api_key, "Accept": "application/json"}
+    data = None
+    method = "GET"
+    if payload is not None:
+        method = "POST"
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_AI_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        raise FilterBlocked("AI_HTTP_ERROR", f"AI 网关返回 HTTP {e.code}，请检查配置。") from e
+    except Exception as e:
+        raise FilterBlocked("AI_CALL_FAILED", "AI 调用失败，请检查接口配置与服务状态") from e
+    if len(raw) > MAX_AI_RESPONSE_BYTES:
+        raise FilterBlocked("AI_RESPONSE_TOO_LARGE", "AI 网关响应过大，已终止解析。")
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise FilterBlocked("AI_BAD_RESPONSE", "AI 网关未返回合法 JSON。") from e
+    if not isinstance(result, dict):
+        raise FilterBlocked("AI_BAD_RESPONSE", "AI 网关响应不是 JSON 对象。")
+    return result
+
+
+def fetch_models(config=None) -> list[str]:
+    """从 OpenAI 兼容 /models 实时获取模型 ID；不提供任何默认模型。"""
+    cfg = _effective_config(config, require_model=False)
+    if not cfg or not cfg.get("baseUrl") or not cfg.get("apiKey"):
+        missing = ai_config_missing(config)
+        raise FilterBlocked("AI_NOT_CONFIGURED", "请先填写基础 URL 与 API 密钥，再获取模型。", missing)
+    base = _validate_base_url(cfg["baseUrl"])
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")].rstrip("/")
+    result = _request_json(base + "/models", cfg["apiKey"], timeout=20)
+    items = result.get("data")
+    if not isinstance(items, list):
+        raise FilterBlocked("AI_BAD_RESPONSE", "AI 网关 /models 未返回 data 列表。")
+    models: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if mid and mid not in models:
+            models.append(mid)
+    if not models:
+        raise FilterBlocked("AI_NO_MODELS", "AI 网关未返回可用模型，未使用任何默认模型。")
+    return models
 
 
 def _ai_plan_from_text(content: str, dt: str) -> dict:
@@ -251,16 +402,17 @@ def _ai_plan_from_text(content: str, dt: str) -> dict:
     return validate_plan(plan, dt)
 
 
-def ai_plan(query: str, dt: str) -> dict:
+def ai_plan(query: str, dt: str, config=None) -> dict:
     """调用已配置的 AI，把自然语言翻译成结构化筛选计划（未配置则阻塞）。"""
     query = (query or "").strip()
     if not query:
         raise FilterError("自然语言条件不能为空")
-    missing = ai_config_missing()
+    cfg = _effective_config(config)
+    missing = ai_config_missing(config)
     if missing:
         raise FilterBlocked(
             "AI_NOT_CONFIGURED",
-            "条件选股不可用：尚未配置 AI 接口地址 / 模型 / 鉴权，未生成默认条件或假结果。",
+            "条件选股不可用：尚未配置 AI 基础 URL / 模型 / 鉴权，未生成默认条件或假结果。",
             missing,
         )
     doc = FILTER_DOC.read_text(encoding="utf-8") if FILTER_DOC.exists() else "（filter 文档缺失）"
@@ -268,20 +420,15 @@ def ai_plan(query: str, dt: str) -> dict:
               "字段/运算符必须来自 filter 文档白名单；禁止生成任何写操作。"
               "输出结构：{source,logic,filters:[{field,op,value}],order_by:[{field,direction}],limit,explain}。")
     user = f"filter 文档：\n{doc[:16000]}\n\n模拟交易日：{dt}\n自然语言条件：{query}"
-    body = json.dumps({
-        "model": os.environ[AI_ENV_MODEL],
+    payload = {
+        "model": cfg["model"],
         "temperature": 0,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        os.environ[AI_ENV_ENDPOINT], data=body, method="POST",
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + os.environ[AI_ENV_KEY]},
-    )
+    }
+    endpoint = _chat_endpoint(_validate_base_url(cfg["baseUrl"]))
+    result = _request_json(endpoint, cfg["apiKey"], payload, timeout=30)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = data["choices"][0]["message"]["content"]
-    except Exception as e:  # 不回显请求头或密钥
-        raise FilterBlocked("AI_CALL_FAILED", "AI 调用失败，请检查接口配置与服务状态") from e
+        content = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as e:
+        raise FilterBlocked("AI_BAD_RESPONSE", "AI 网关响应缺少 choices[0].message.content。") from e
     return _ai_plan_from_text(content, dt)

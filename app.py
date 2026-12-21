@@ -365,6 +365,12 @@ def simulator():
     return FileResponse(str(WEB / "simulator.html"))
 
 
+@app.get("/showcase", response_class=HTMLResponse)
+def showcase():
+    """A股主板展台：detail 版面 + 只读股票池系统（不含模拟交易账户 UI）。"""
+    return FileResponse(str(WEB / "showcase.html"))
+
+
 # ---------- 模拟交易接口 ----------
 import sim_trade  # noqa: E402  （放在路由之后，避免影响既有导入顺序）
 import filter_engine  # noqa: E402  条件选股：只读白名单查询 + AI 计划编译
@@ -471,6 +477,32 @@ def api_watchlist_pool(dt: str = Query(...), symbols: str = Query("")):
     )
 
 
+@app.get("/api/ai/config")
+def api_ai_config_get():
+    """读取运行时 AI 配置状态；只返回公开字段，API 密钥绝不下发。"""
+    return filter_engine.public_runtime_config()
+
+
+@app.post("/api/ai/config")
+def api_ai_config_set(payload: dict):
+    """保存左下角设置里的 OpenAI 兼容配置到当前进程内存（不落文件、不写日志）。"""
+    try:
+        return filter_engine.set_runtime_ai_config(payload)
+    except filter_engine.FilterBlocked as e:
+        return JSONResponse({"ok": False, "code": e.code, "message": e.message}, status_code=422)
+
+
+@app.post("/api/ai/models")
+def api_ai_models(payload: dict):
+    """实时拉取 OpenAI 兼容 /models；模型名只取自网关响应，不内置默认值。"""
+    try:
+        config = payload if any(k in payload for k in ("baseUrl", "apiKey")) else None
+        return {"ok": True, "models": filter_engine.fetch_models(config)}
+    except filter_engine.FilterBlocked as e:
+        return JSONResponse({"ok": False, "code": e.code, "message": e.message,
+                             "missing": e.missing}, status_code=503)
+
+
 @app.post("/api/sim/filter/plan")
 def api_sim_filter_plan(payload: dict):
     """自然语言 → 结构化筛选计划；AI 未配置时返回 503，不伪造默认条件。"""
@@ -478,7 +510,8 @@ def api_sim_filter_plan(payload: dict):
     query = str(payload.get("query") or "").strip()
     dt = str(payload.get("dt") or "")
     try:
-        return {"ok": True, "plan": filter_engine.ai_plan(query, dt)}
+        return {"ok": True, "plan": filter_engine.ai_plan(
+            query, dt, filter_engine.get_runtime_ai_config())}
     except filter_engine.FilterBlocked as e:
         return JSONResponse({"ok": False, "code": e.code, "message": e.message,
                              "missing": e.missing}, status_code=503)

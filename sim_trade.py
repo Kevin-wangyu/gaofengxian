@@ -651,6 +651,16 @@ def filter_pool(dt: str, mode: str, profile_id: str | None = None) -> list[dict]
             return out
         c = _duck()
         try:
+            if mode == "all":
+                # 当日全部主板股票：只读口径，去掉 limitup 的 max20_gt50 过滤。
+                rows_ = c.execute(
+                    "SELECT b.symbol, s.name, b.fhsl FROM daily_bw_view b "
+                    "LEFT JOIN stocks_view s ON s.symbol=b.symbol "
+                    "WHERE b.dt=CAST(? AS DATE) "
+                    "ORDER BY b.fhsl DESC NULLS LAST, b.symbol",
+                    [dt],
+                ).fetchall()
+                return [{"symbol": r[0], "name": r[1], "fhsl": r[2], "reason": "当日全部"} for r in rows_]
             if mode in ("lhb", "yz"):
                 rows_ = c.execute(
                     "SELECT code, name, chg, net, buy_seats, sell_seats FROM lhb_view WHERE day=CAST(? AS DATE)",
@@ -693,6 +703,9 @@ def filter_pool(dt: str, mode: str, profile_id: str | None = None) -> list[dict]
                         "name": sym_name, "chg": r[2], "net": r[3],
                         "fhsl": meta[2], "reason": "游资榜" if mode == "yz" else "龙虎榜",
                     })
+                if mode == "yz":
+                    # 仅游资榜按净买入额（元）降序；NULL 最后，稳定排序保留同值原顺序。
+                    out.sort(key=lambda x: (x["net"] is None, -(x["net"] or 0)))
                 return out
             if mode == "limitup":
                 rows_ = c.execute(

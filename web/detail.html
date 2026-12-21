@@ -338,6 +338,12 @@ const singleMode = params.get('single') === '1' && !!params.get('symbol');
 const singleSymbol = params.get('symbol') || '';
 // 模拟交易训练内嵌态（simulator iframe 带 _sim 参数）：K 线只渲染到 D 日，标题日期由日期选择器代替
 const SIM_CTX = params.has('_sim');
+// 展台内嵌态：股池由展台外壳注入，跳过默认 /api/day_hits 加载，避免覆盖展台股池；返回链接与日期跳转按展台语义处理
+const SHOWCASE_CTX = params.get('embed') === 'showcase';
+if (SHOWCASE_CTX) {
+  const back = document.querySelector('header > a');
+  if (back) { back.textContent = '← 返回首页'; back.href = '/'; back.target = '_top'; }
+}
 let singlePool = [];
 // 页面任何渲染前的干净面板模板：两股对比右栏据此克隆，避免复制左栏已生成的图表 canvas DOM
 const PANEL_TEMPLATE = document.getElementById('panel-left').innerHTML;
@@ -2261,7 +2267,7 @@ if (SIM_CTX){
   document.getElementById('dt-title').textContent=D || '最新交易日';
 }
 // 日期切换统一走既有方式：/detail?dt=所选日期（不保留 single 参数）
-function gotoDate(d){ if (d) location.href='/detail?dt='+d; }
+function gotoDate(d){ if (!d) return; location.href = SHOWCASE_CTX ? ('/detail?dt='+d+'&embed=showcase') : ('/detail?dt='+d); }
 const dtPicker=document.getElementById('dt-picker');
 if (dtPicker){
   if (D) dtPicker.value=D;
@@ -2347,9 +2353,9 @@ leftPanel=new Panel('',document.getElementById('panel-left'),'pool');
 panels.push(leftPanel);
 // 先载入当日总龙头，确保首屏股票池就能置顶与标注
 loadMainlineDay().then(()=>{
-  leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
+  if (!SHOWCASE_CTX) leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
 }).catch(()=>{
-  leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
+  if (!SHOWCASE_CTX) leftPanel.loadPool().catch(e=>document.getElementById('pool-list').innerHTML=`<div class="empty">加载失败：${e.message}</div>`);
 });
 fetch('/api/meta').then(r=>r.json()).then(m=>{shapeMeta=m.shape||null;}).catch(()=>{});
 // 主题切换：三页共用 GFXTheme，切换时实时重绘所有 Panel 的图表与筹码画布
