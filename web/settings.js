@@ -3,11 +3,15 @@
  */
 (function () {
   const KEY_POOL = 'gfx_pool_default_v1';
+  const KEY_POOL_WIDTHS = 'gfx_pool_widths_v1';
   const KEY_LHB = 'gfx_show_lhb_v1';
   const KEY_READOUT = 'gfx_show_readout_v1';
   const KEY_LHB1 = 'gfx_show_lhb1_v1';
   const KEY_LHB2 = 'gfx_show_lhb2_v1';
   const KEY_KLINE_COLOR = 'gfx_kline_color_v1';
+  const KEY_KLINE_COUNT = 'gfx_kline_count_v1';
+  const KLINE_COUNT_OPTIONS = [120, 360, 540, 720, 960];
+  const KEY_KLINE_ADJ = 'gfx_kline_adj_v1';
   const KEY_FAB_POS = 'gfx_gset_fab_pos_v1';
   const KEY_AI = 'gfx_ai_config_v1';
   const POOL_OPTIONS = [
@@ -21,6 +25,24 @@
   function hasCustomPoolMode() {
     try { return !!localStorage.getItem(KEY_POOL); } catch (e) { return false; }
   }
+  // 各展示模式的默认宽度（px）：按模式独立存储，null/缺省表示沿用按内容自动测量。
+  function getPoolWidths() {
+    let o = null;
+    try { o = JSON.parse(localStorage.getItem(KEY_POOL_WIDTHS) || 'null'); } catch (e) {}
+    if (!o || typeof o !== 'object') o = {};
+    const out = {};
+    POOL_OPTIONS.forEach(([m]) => {
+      const v = o[m];
+      out[m] = (typeof v === 'number' && isFinite(v) && v >= 84 && v <= 600) ? Math.round(v) : null;
+    });
+    return out;
+  }
+  function savePoolWidth(mode, val) {
+    const all = getPoolWidths();
+    all[mode] = val;
+    try { localStorage.setItem(KEY_POOL_WIDTHS, JSON.stringify(all)); } catch (e) {}
+  }
+  function getPoolWidth(mode) { return getPoolWidths()[mode] || null; }
   function getShowLhb() {
     try { const v = localStorage.getItem(KEY_LHB); return v === null ? true : v === '1'; }
     catch (e) { return true; }
@@ -36,6 +58,18 @@
   function getKlineColorMode() {
     try { const v = localStorage.getItem(KEY_KLINE_COLOR); return v === 'single' ? 'single' : 'three'; }
     catch (e) { return 'three'; }
+  }
+  // 默认显示 K 线数量：仅允许 120/360/540/720/960；未手动设置返回 null（沿用现有默认，不改口径）
+  function getKlineCount() {
+    try {
+      const v = Number(localStorage.getItem(KEY_KLINE_COUNT));
+      return KLINE_COUNT_OPTIONS.includes(v) ? v : null;
+    } catch (e) { return null; }
+  }
+  // 默认 K 线复权：仅 forward/backward；未手动设置返回 null（沿用页面现有默认复权）
+  function getKlineAdj() {
+    try { const v = localStorage.getItem(KEY_KLINE_ADJ); return v === 'forward' || v === 'backward' ? v : null; }
+    catch (e) { return null; }
   }
   function getAiConfig() {
     try {
@@ -64,7 +98,8 @@
     window.dispatchEvent(new CustomEvent('gfx-settingschange', {
       detail: { poolMode: getPoolMode(), showLhb: getShowLhb(),
                 showReadout: getShowReadout(), showLhb1: getShowLhb1(), showLhb2: getShowLhb2(),
-                klineColorMode: getKlineColorMode() }
+                klineColorMode: getKlineColorMode(), poolWidths: getPoolWidths(),
+                klineCount: getKlineCount(), klineAdj: getKlineAdj() }
     }));
   }
 
@@ -73,6 +108,8 @@
 
   function html() {
     const poolOpts = POOL_OPTIONS.map(([v,t]) => `<option value="${v}">${t}</option>`).join('');
+    const poolWidthRows = POOL_OPTIONS.map(([v,t]) =>
+      `<div class="gset-row"><span>${t} 默认宽度（px）</span><input type="number" class="gset-pool-w" data-mode="${v}" min="84" max="600" step="1" placeholder="自动"></div>`).join('');
     return `
 <button class="gset-fab" id="gset-fab" title="全局设置">⚙</button>
 <div class="gset-mask" id="gset-mask">
@@ -92,6 +129,8 @@
     <div class="gset-module"><h3>③ 股票池默认展示</h3>
       <div class="gset-row"><span>新打开页面时股票池默认样式</span>
         <select id="gset-pool-mode">${poolOpts}</select></div>
+      <div class="gset-note">各模式默认宽度（84–600px，留空=按内容自动测量；互不串扰）</div>
+      ${poolWidthRows}
     </div>
     <div class="gset-module"><h3>④ K 线颜色</h3>
       <div class="gset-row"><span>颜色层次</span>
@@ -100,6 +139,17 @@
           <option value="single">单层次（仅有亮）</option>
         </select></div>
       <div class="gset-row"><span style="color:var(--dim);font-size:11px">三层次沿用现有涨跌强度（2/1/0 档），单层次全部使用最亮颜色。</span></div>
+      <div class="gset-row"><span>默认显示 K 线数量</span>
+        <select id="gset-kline-count">
+          ${KLINE_COUNT_OPTIONS.map(n=>`<option value="${n}">${n}</option>`).join('')}
+        </select></div>
+      <div class="gset-row"><span style="color:var(--dim);font-size:11px">仅 120 / 360 / 540 / 720 / 960 五档；未选择时沿用现有默认显示数量。</span></div>
+      <div class="gset-row"><span>默认 K 线复权</span>
+        <select id="gset-kline-adj">
+          <option value="forward">前复权</option>
+          <option value="backward">后复权</option>
+        </select></div>
+      <div class="gset-row"><span style="color:var(--dim);font-size:11px">仅前复权 / 后复权两档；未选择时沿用页面现有默认复权（后复权）。</span></div>
     </div>
     <div class="gset-module"><h3>⑤ 信息框显示</h3>
       <div class="gset-row"><label class="chk"><input type="checkbox" id="gset-readout-chk"> 左上角「当日信息框」</label></div>
@@ -399,9 +449,46 @@
       try { localStorage.setItem(KEY_POOL, e.target.value); } catch (err) {}
       emit();
     };
+    const widths = getPoolWidths();
+    document.querySelectorAll('.gset-pool-w').forEach(inp => {
+      const mode = inp.dataset.mode;
+      inp.value = widths[mode] == null ? '' : widths[mode];
+      inp.onchange = e => {
+        const raw = e.target.value.trim();
+        if (raw === '') { savePoolWidth(mode, null); return emit(); }
+        const v = Number(raw);
+        if (!isFinite(v) || v < 84 || v > 600) { const cur = getPoolWidths()[mode]; e.target.value = cur == null ? '' : cur; return; }
+        savePoolWidth(mode, Math.round(v));
+        emit();
+      };
+    });
     $('gset-kline-color').value = getKlineColorMode();
     $('gset-kline-color').onchange = e => {
       try { localStorage.setItem(KEY_KLINE_COLOR, e.target.value); } catch (err) {}
+      emit();
+    };
+    // 未手动设置时保持空选（严格只列 5 档，不额外加“保持默认”选项），沿用现有默认显示数量
+    const kc = getKlineCount();
+    $('gset-kline-count').selectedIndex = kc == null ? -1 : KLINE_COUNT_OPTIONS.indexOf(kc);
+    $('gset-kline-count').onchange = e => {
+      const v = Number(e.target.value);
+      if (KLINE_COUNT_OPTIONS.includes(v)) {
+        try { localStorage.setItem(KEY_KLINE_COUNT, String(v)); } catch (err) {}
+      } else {
+        try { localStorage.removeItem(KEY_KLINE_COUNT); } catch (err) {}
+      }
+      emit();
+    };
+    // 未手动设置时保持空选（严格只列两档，不额外加“保持默认”选项），沿用页面现有默认复权
+    const ka = getKlineAdj();
+    $('gset-kline-adj').selectedIndex = ka == null ? -1 : (ka === 'forward' ? 0 : 1);
+    $('gset-kline-adj').onchange = e => {
+      const v = e.target.value;
+      if (v === 'forward' || v === 'backward') {
+        try { localStorage.setItem(KEY_KLINE_ADJ, v); } catch (err) {}
+      } else {
+        try { localStorage.removeItem(KEY_KLINE_ADJ); } catch (err) {}
+      }
       emit();
     };
     $('gset-lhb-chk').checked = getShowLhb();
@@ -426,7 +513,7 @@
     applyThemeUI();
   }
 
-  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, getAiConfig, emit,
+  window.GSettings = { init, getPoolMode, hasCustomPoolMode, getPoolWidths, getPoolWidth, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, getKlineCount, getKlineAdj, getAiConfig, emit,
     open: () => { const m = $('gset-mask'); if (m) { m.classList.add('show'); applyThemeUI(); loadMeta(); } } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

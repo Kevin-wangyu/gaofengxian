@@ -1,4 +1,4 @@
-/* 全局主题变量：一次定义，三页共用。data-theme / light-mode 由 theme.js 在页面加载时从 localStorage 应用。 */
+/* 全局主题变量：一次定义，三页共用。data-theme / light-mode / dark-mode 由 theme.js 在页面加载时从 localStorage 应用。 */
 :root {
   /* 蓝黑深海（默认） */
   --bg:#0b0e14; --panel:#111722; --line:#222b3a; --cyan:#26c6da; --accent:#26c6da;
@@ -54,4 +54,15 @@
   --chart-bg:#ffffff; --chart-grid:#e2e8f0; --chart-cross:#94a3b8; --chart-cross-label:#dbeafe; --chart-border:#cbd5e1;
   --header-bg:#f5f7fa; --pool-bg:#f7f9fc; --readout-bg:#ffffffee; --right-bg:#ffffff;
   --limitup-bg:#f5f7fa; --select-bg:#eef2f7; --ma-pop-bg:#ffffff; --pill-bg:#dbeafe;
+}
+/* 暗色模式覆盖层：原生亮色主题（pure / silver）切到暗色时，用深色表面覆盖浅色原生值。
+   仅对 pure/silver 生效，避免影响本就深色的 blue-black/black-gold/cyber。 */
+:root[data-theme="pure"].dark-mode,
+:root[data-theme="silver"].dark-mode {
+  --bg:#0b0e14; --panel:#111722; --line:#222b3a; --txt:#d9e2ec; --dim:#718096;
+  --page-bg:radial-gradient(1200px 620px at 68% -8%,#0b2c52 0%,#030913 62%);
+  --card:rgba(12,40,74,.6); --card-border:#123356;
+  --chart-bg:#0b0e14; --chart-grid:#182231; --chart-cross:#3a5a7a; --chart-cross-label:#1e3a5f; --chart-border:#222b3a;
+  --header-bg:#0d1119; --pool-bg:#0d1119; --readout-bg:#0d1522dd; --right-bg:#070e19;
+  --limitup-bg:#0d1522; --select-bg:#16202e; --ma-pop-bg:#121a27; --pill-bg:#123047;
 }

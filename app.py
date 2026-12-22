@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -99,6 +99,44 @@ def rows(sql: str, params: list | None = None) -> list[dict]:
         cols = [d[0] for d in cur.description]
         data = cur.fetchall()
     return [dict(zip(cols, r)) for r in data]
+
+
+# 周/月副图换手率与分位数的全市场横截面聚合缓存。结构：{'con': 当前连接对象, 'week': {...}, 'month': {...}}
+# 以连接对象身份判定失效：数据重建会把 _con 置 None 并重连，旧缓存随之丢弃，无需改动三处重建点。
+_SEC_RANK_CACHE: dict = {}
+
+
+def _period_sec_ranks(period: str) -> dict[tuple[str, str], tuple]:
+    """返回 {(group_key, symbol): (日换手率之和, 横截面排名, 有效样本数)}。
+
+    group_key: week=该周周一 ISO 日期，month=YYYY-MM（与 api_stock 的 agg() 一致）。
+    口径：对 daily_bw_view 全部股票按自然周/月分组，组内 SUM(fhsl)，再按该聚合值在组内
+    降序 rank() 排名（最高换手率名次数值最小），rank_total=组内有效样本数。
+    fhsl 恒取 daily_bw_view（daily_fw 无 fhsl 列），故前/后复权下副图数值一致。
+    """
+    c = con()
+    cache = _SEC_RANK_CACHE
+    if cache.get('con') is not c:
+        cache.clear()
+        cache['con'] = c
+    if period in cache:
+        return cache[period]
+    grp = "strftime(date_trunc('week', dt), '%Y-%m-%d')" if period == 'week' else "strftime(dt, '%Y-%m')"
+    with DB_LOCK:
+        cur = c.execute(f"""WITH d AS (
+              SELECT {grp} AS grp, symbol, fhsl FROM daily_bw_view WHERE fhsl IS NOT NULL
+            ), agg AS (
+              SELECT grp, symbol, SUM(fhsl) AS sf FROM d GROUP BY grp, symbol
+            ), rk AS (
+              SELECT grp, symbol, sf,
+                     rank() OVER (PARTITION BY grp ORDER BY sf DESC) AS rn,
+                     count(*) OVER (PARTITION BY grp) AS rt
+              FROM agg
+            )
+            SELECT grp, symbol, sf, rn, rt FROM rk""")
+        mp = {(r[0], r[1]): (r[2], r[3], r[4]) for r in cur.fetchall()}
+    cache[period] = mp
+    return mp
 
 
 def check_ready():
@@ -426,6 +464,15 @@ def api_sim_order(payload: dict):
         _sim_error(e)
 
 
+@app.get("/api/sim/price")
+def api_sim_price(symbol: str = Query(...), dt: str = Query(...)):
+    """交易/展示统一的前复权收盘价；与 K 线显示模式（backward/forward）无关。"""
+    try:
+        return {"symbol": symbol, "dt": dt, "price": sim_trade.close_price(symbol, dt)}
+    except Exception as e:
+        _sim_error(e)
+
+
 @app.get("/api/sim/next-date")
 def api_sim_next_date(dt: str = Query(...)):
     return {"next": sim_trade.next_trade_date(dt)}
@@ -647,6 +694,15 @@ def api_counts():
     return rows("SELECT strftime(dt, '%Y-%m-%d') AS dt, cnt FROM daily_counts_view ORDER BY dt")
 
 
+@app.get("/api/trade_dates")
+def api_trade_dates():
+    """完整交易日历（到最新交易日），供上一日/下一日翻页；与命中统计口径 /api/counts 解耦。"""
+    check_ready()
+    return [r["dt"] for r in rows(
+        "SELECT DISTINCT strftime(dt, '%Y-%m-%d') AS dt FROM daily_bw_view ORDER BY dt"
+    )]
+
+
 @app.get("/api/day_hits")
 def api_day_hits(dt: str = Query(...)):
     check_ready()
@@ -793,19 +849,33 @@ def api_stock(
                 "days": len(g),
                 "pct": pct,
             }
-            for n in MA_LIST:
-                bar[f"ma{n}"] = ds[-1][f"ma{n}"]
             bars.append(bar)
-        secondary = [
-            {
+        # 周/月均线按「聚合后的周期K线收盘序列」计算，不再抄组内最后交易日的日线均线。
+        # 口径与日线一致：avg(close) OVER (ROWS BETWEEN n-1 PRECEDING AND CURRENT ROW)，
+        # 起始不足 n 根时用已有根求均值（build_data.py 的日线 MA 同样不产生 null）。
+        for n in MA_LIST:
+            for i, b in enumerate(bars):
+                win = [x["close"] for x in bars[max(0, i - n + 1): i + 1]]
+                b[f"ma{n}"] = sum(win) / len(win)
+        # 副图换手率/分位数：周/月每根 bar 的换手率=当周/月全部日换手率之和；
+        # 分位数=该聚合值在同期全市场横截面中的排名分位（rank_n/rank_total 取全市场口径），
+        # 不再沿用日线末根或组内均值。聚合值与排名由 _period_sec_ranks 缓存提供。
+        rank_map = _period_sec_ranks(period)
+        secondary = []
+        for key, g in sorted(groups.items()):
+            sf, rn, rt = rank_map.get((key, symbol), (None, None, None))
+            secondary.append({
                 "time": g[-1][0]["dt"], "group": key,
-                "fhsl": sum(x[1]["fhsl"] or 0 for x in g) / len(g),
-                "fhsl_ma5": sum(x[1]["fhsl_ma5"] or 0 for x in g) / len(g),
-                "rank_n": min((x[1]["rank_n"] for x in g if x[1]["rank_n"] is not None), default=None),
-                "rank_total": max((x[1]["rank_total"] or 0) for x in g),
-            }
-            for key, g in sorted(groups.items())
-        ]
+                "fhsl": sf,
+                "fhsl_ma5": None,  # 下方按周期序列滚动计算（当前周期及前4个周期）
+                "rank_n": rn, "rank_total": rt,
+            })
+        # 第53轮：周/月 fhsl_ma5 = 按时间顺序取当前周/月及前4周/前4月的聚合 fhsl 求均值
+        # （5周/5月均线）；不足5根按现有窗口均值处理，与日线 avg() OVER (ROWS 4 PRECEDING)
+        # 及本文件周期均线口径一致。仅改 fhsl_ma5，其余副图数据不变。
+        for i, s in enumerate(secondary):
+            win = [x["fhsl"] for x in secondary[max(0, i - 4): i + 1] if x["fhsl"] is not None]
+            s["fhsl_ma5"] = sum(win) / len(win) if win else None
 
     return {
         "symbol": symbol, "anchor": anchor, "anchor_pos": anchor_pos,
@@ -1260,7 +1330,10 @@ def api_limitup(symbol: str = Query(...), dt: str = Query(..., description="鼠�
 def health():
     return {"ok": True, "data_ready": (DATA / "daily_bw.parquet").exists()}
 
-
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+    
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")

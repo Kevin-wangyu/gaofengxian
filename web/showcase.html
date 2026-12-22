@@ -101,7 +101,10 @@
     const label = overrideLabel || LABEL[mode] || mode;
     const title = '展台股池（' + list.length + '）· ' + label;
     const first = list.length ? JSON.stringify(list[0].symbol) : null;
+    // 展台态 detail.html 跳过 loadPool()，lhbDayCodes 不会加载；注入股池前显式加载当日龙虎榜代码，
+    // 复用 detail.html 既有 renderPool 的带圈龙字判断（showLhb && lhbDayCodes 命中），其他界面不受影响。
     const js = '(async()=>{leftPanel.pinLeader=false;leftPanel.pool=' + JSON.stringify(list) + ';' +
+      'await leftPanel.loadLhbDay();' +
       'leftPanel.renderPool(null,' + JSON.stringify(title) + ');' +
       (first ? 'await leftPanel.loadStock(' + first + ');' +
         'if(typeof rightPanel!=="undefined"&&rightPanel&&document.getElementById("panel-right").style.display!=="none"){rightPanel.refreshSimilar(' + first + ');}'
@@ -170,6 +173,25 @@
       showFilterMessage(e.message || '条件选股失败');
     } finally { btn.disabled = false; }
   }
+
+  // 全局设置即时生效：外壳的设置弹窗/主题切换事件转发到 detail iframe。
+  // detail.html 在自身 window 上监听 gfx-themechange / gfx-settingschange 并重绘各面板；
+  // 展台里设置由父页面渲染（settings.js 在 iframe 内 early-return），不转发就永远收不到。
+  function relayThemeToFrame() {
+    const fw = frame.contentWindow;
+    if (!fw || !fw.GFXTheme || !fw.CustomEvent) return;
+    try {
+      const detail = fw.GFXTheme.apply();
+      fw.dispatchEvent(new fw.CustomEvent('gfx-themechange', { detail }));
+    } catch (e) {}
+  }
+  function relaySettingsToFrame(detail) {
+    const fw = frame.contentWindow;
+    if (!fw || !fw.CustomEvent) return;
+    try { fw.dispatchEvent(new fw.CustomEvent('gfx-settingschange', { detail })); } catch (e) {}
+  }
+  window.addEventListener('gfx-themechange', relayThemeToFrame);
+  window.addEventListener('gfx-settingschange', e => relaySettingsToFrame(e.detail));
 
   $('sc-filter-cancel').onclick = closeFilter;
   $('sc-filter-ok').onclick = submitFilter;

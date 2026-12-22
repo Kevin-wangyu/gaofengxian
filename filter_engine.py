@@ -93,6 +93,16 @@ MAX_FILTERS = 20
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
 
+# 股票代码六位规范化：带 .SZ/.SH/.BJ 后缀与不带后缀统一成六位数字。
+_CODE6_RE = re.compile(r"^(\d{6})(?:\.(?:SZ|SH|BJ))?$", re.I)
+_CODE6_LIKE_RE = re.compile(r"^(\d{6})(?:\.(?:SZ|SH|BJ))?(%*)$", re.I)
+
+
+def _norm_code6(value):
+    """把股票代码规范成六位数字；非纯代码（名称/模糊串）返回 None。"""
+    m = _CODE6_RE.match(str(value or "").strip().upper())
+    return m.group(1) if m else None
+
 
 def _valid_date(v) -> str:
     s = str(v or "").strip()
@@ -164,9 +174,28 @@ def validate_plan(plan, dt: str) -> dict:
         expr, typ = fields[field]
         if op not in OP_TYPES or typ not in OP_TYPES[op]:
             raise FilterError(f"字段 {field} 不支持运算符 {op}")
+        value = _check_value(field, op, typ, item.get("value"))
+        # 股票代码字段按六位规范化：带后缀与不带后缀统一检索，不得漏搜。
+        code6 = False
+        if field in ("symbol", "code") and op in ("=", "!=", "IN", "LIKE"):
+            if op == "IN":
+                codes = [_norm_code6(v) for v in value]
+                if all(c is not None for c in codes):
+                    value = codes
+                    code6 = True
+            elif op == "LIKE":
+                m = _CODE6_LIKE_RE.match(str(value).strip().upper())
+                if m:
+                    value = m.group(1) + m.group(2)
+                    code6 = True
+            else:
+                code = _norm_code6(value)
+                if code is not None:
+                    value = code
+                    code6 = True
         normalized.append({
             "field": field, "expr": expr, "op": op, "type": typ,
-            "value": _check_value(field, op, typ, item.get("value")),
+            "value": value, "code6": code6,
         })
     raw_order = plan.get("order_by") or [{"field": "fhsl", "direction": "DESC"}]
     if not isinstance(raw_order, list) or len(raw_order) > 2:
@@ -212,6 +241,8 @@ def build_query(plan: dict, dt: str = ""):
     conds = []
     for f in p["filters"]:
         expr, op, val = f["expr"], f["op"], f["value"]
+        if f.get("code6"):
+            expr = f"SUBSTR({expr},1,6)"
         if op in ("IS TRUE", "IS FALSE"):
             conds.append(f"{expr} {op}")
         elif op == "IN":
@@ -418,6 +449,7 @@ def ai_plan(query: str, dt: str, config=None) -> dict:
     doc = FILTER_DOC.read_text(encoding="utf-8") if FILTER_DOC.exists() else "（filter 文档缺失）"
     system = ("你是选股条件编译器。只输出一个 JSON 对象，不输出解释文字或 SQL。"
               "字段/运算符必须来自 filter 文档白名单；禁止生成任何写操作。"
+              "股票代码统一写六位数字，不带 .SZ/.SH/.BJ 后缀（如 000001）。"
               "输出结构：{source,logic,filters:[{field,op,value}],order_by:[{field,direction}],limit,explain}。")
     user = f"filter 文档：\n{doc[:16000]}\n\n模拟交易日：{dt}\n自然语言条件：{query}"
     payload = {

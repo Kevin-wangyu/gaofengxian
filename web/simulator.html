@@ -26,19 +26,34 @@
 
   /* 开始页 */
   #start-page { height:100vh; overflow:auto; display:flex; flex-direction:column; align-items:center;
-    background:radial-gradient(circle at 50% 20%, color-mix(in srgb,var(--accent) 14%,transparent), transparent 60%); }
+    position:relative; isolation:isolate;
+    background:
+      radial-gradient(circle at 50% 8%, color-mix(in srgb,var(--accent) 20%,transparent), transparent 55%),
+      radial-gradient(circle at 12% 82%, color-mix(in srgb,#26c6da 12%,transparent), transparent 42%),
+      radial-gradient(circle at 88% 76%, color-mix(in srgb,#ff6b6b 12%,transparent), transparent 42%),
+      repeating-linear-gradient(0deg, transparent 0 39px, color-mix(in srgb,var(--line) 22%,transparent) 39px 40px),
+      repeating-linear-gradient(90deg, transparent 0 39px, color-mix(in srgb,var(--line) 22%,transparent) 39px 40px),
+      var(--page-bg); }
+  /* 游戏化氛围光斑：纯装饰，不拦截指针 */
+  #start-page::before { content:''; position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:radial-gradient(ellipse 60% 40% at 50% 105%, color-mix(in srgb,var(--accent) 12%,transparent), transparent 70%); }
   /* 带档案参数进入时，首帧直接隐藏初始界面，避免先闪一下开始页再切看板 */
   html.board-mode #start-page, html.board-mode #init-modal { display:none !important; }
-  .sim-hero { text-align:center; margin-top:12vh; }
-  .sim-hero h1 { font-size:36px; letter-spacing:4px; margin:0 0 10px; }
+  .sim-hero { text-align:center; margin-top:12vh; padding:30px 44px 34px; border-radius:18px;
+    border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));
+    background:color-mix(in srgb,var(--panel) 86%,transparent);
+    box-shadow:0 18px 60px #0008, inset 0 0 40px color-mix(in srgb,var(--accent) 8%,transparent); }
+  .sim-hero h1 { font-size:40px; letter-spacing:6px; margin:0 0 10px;
+    text-shadow:0 0 22px color-mix(in srgb,var(--accent) 45%,transparent); }
   .sim-hero h1 b { color:var(--accent); }
-  .sim-hero p { color:var(--dim); font-size:13px; margin:0 0 34px; }
-  .sim-actions { display:flex; gap:16px; flex-wrap:wrap; justify-content:center; }
-  .sim-btn { border:1px solid var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--panel));
-    color:var(--txt); border-radius:12px; padding:14px 26px; cursor:pointer; font-size:15px; min-width:150px;
-    box-shadow:0 8px 26px #0006; transition:transform .16s,filter .16s; }
-  .sim-btn:hover { transform:translateY(-2px); filter:brightness(1.15); }
-  .sim-btn.primary { background:var(--accent); color:#06131f; font-weight:700; }
+  .sim-hero p { color:var(--dim); font-size:13px; margin:0 0 30px; letter-spacing:1px; }
+  /* 三个入口按钮纵向排列 */
+  .sim-actions { display:flex; flex-direction:column; align-items:center; gap:14px; }
+  /* 三个按钮默认均无特殊底色；仅鼠标悬停的按钮显示强调底色 */
+  .sim-btn { border:1px solid var(--accent); background:var(--panel);
+    color:var(--txt); border-radius:12px; padding:14px 26px; cursor:pointer; font-size:15px; min-width:190px;
+    box-shadow:0 8px 26px #0006; transition:transform .16s,filter .16s,background .16s,color .16s; }
+  .sim-btn:hover { transform:translateY(-2px); background:var(--accent); color:#06131f; font-weight:700; }
   .profile-grid { width:min(960px,94vw); margin:40px auto 60px; display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
   .profile-card { position:relative; border:1px solid var(--card-border); background:var(--card); border-radius:14px;
     padding:18px; cursor:pointer; min-height:118px; transition:transform .15s,border-color .15s; }
@@ -95,7 +110,14 @@
   #trade-panel h3 { margin:0 0 12px; font-size:15px; }
   .trade-head { display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--dim); }
   .trade-head b { color:var(--txt); font-size:14px; }
-  .trade-tabs { display:flex; gap:8px; margin:14px 0 12px; }
+  .trade-symbol-row { display:flex; align-items:center; gap:10px; margin:10px 0 2px; }
+  .trade-code-input { width:120px; flex:none; background:var(--select-bg); color:var(--txt); border:1px solid var(--line);
+    border-radius:6px; padding:7px 9px; outline:0; font-size:15px; font-variant-numeric:tabular-nums; letter-spacing:1px; }
+  .trade-code-input:focus { border-color:var(--accent); }
+  .trade-code-input.bad { border-color:#ff5252; }
+  #trade-name { font-size:15px; color:var(--txt); font-weight:600; }
+  .trade-code-msg { min-height:15px; font-size:11px; color:#ff5252; margin:2px 0 0; }
+  .trade-tabs { display:flex; gap:8px; margin:8px 0 12px; }
   .trade-tabs button { flex:1; padding:7px; border-radius:7px; cursor:pointer; border:1px solid var(--line);
     background:var(--select-bg); color:var(--txt); }
   .trade-tabs button.active.buy { background:#ff5252; color:#fff; border-color:#ff5252; }
@@ -112,8 +134,10 @@
   .quick button:hover { border-color:var(--accent); color:var(--accent); }
   #trade-submit { width:100%; margin-top:10px; padding:10px; border:0; border-radius:8px; cursor:pointer;
     background:var(--accent); color:#06131f; font-weight:700; font-size:14px; }
-  .trade-log { margin-top:14px; border-top:1px solid var(--line); padding-top:8px; font-size:11px; max-height:140px; overflow:auto; }
-  .trade-log div { padding:3px 0; color:var(--dim); border-bottom:1px dashed var(--line); }
+  .trade-log { margin-top:14px; border-top:1px solid var(--line); padding-top:8px; font-size:11px; max-height:160px; overflow:auto; }
+  .trade-log table { width:100%; border-collapse:collapse; color:var(--dim); }
+  .trade-log th, .trade-log td { padding:4px 5px; text-align:left; border-bottom:1px dashed var(--line); white-space:nowrap; }
+  .trade-log th { color:var(--txt); font-weight:500; position:sticky; top:0; background:var(--panel); }
   .trade-log b.buy { color:#ff6b6b; } .trade-log b.sell { color:#26c6da; }
   .toast { position:fixed; z-index:1000; left:50%; top:76px; transform:translateX(-50%); background:var(--panel);
     border:1px solid var(--accent); border-radius:8px; padding:9px 18px; font-size:13px; box-shadow:0 8px 30px #000a; }
@@ -156,6 +180,17 @@
     padding:7px 16px; border-radius:7px; cursor:pointer; }
   .dash-stats { display:flex; gap:30px; margin-bottom:16px; font-size:13px; color:var(--dim); flex-wrap:wrap; }
   .dash-stats b { color:var(--txt); font-size:19px; margin-left:8px; }
+  .dash-chart-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; margin-bottom:14px;
+    background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:9px 12px; }
+  .chart-tabs, .chart-ranges { display:flex; flex-wrap:wrap; gap:5px; }
+  .chart-tab, .chart-range { border:1px solid var(--line); background:var(--select-bg); color:var(--dim);
+    padding:5px 11px; border-radius:6px; cursor:pointer; font-size:12px; }
+  .chart-tab:hover, .chart-range:hover { border-color:var(--accent); color:var(--txt); }
+  .chart-tab.active, .chart-range.active { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 16%,transparent); color:var(--txt); font-weight:700; }
+  .chart-custom { display:flex; align-items:center; gap:8px; font-size:11px; color:var(--dim); }
+  .chart-custom input { background:var(--select-bg); color:var(--txt); border:1px solid var(--line); border-radius:5px; padding:4px 6px; }
+  .chart-custom button { border:1px solid var(--accent); background:color-mix(in srgb,var(--accent) 16%,transparent);
+    color:var(--txt); border-radius:5px; padding:5px 10px; cursor:pointer; font-size:11px; }
   .dash-charts { display:flex; flex-direction:column; gap:14px; }
   .dash-chart-block { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
   .dash-chart-title { padding:8px 14px 0; font-size:13px; color:var(--dim); font-weight:600; }
@@ -192,7 +227,7 @@
     <h1>模拟交易<b>训练</b></h1>
     <p>真实日线 · 虚拟资金 · T+1 撮合 · 多档存档</p>
     <div class="sim-actions">
-      <button class="sim-btn primary" id="btn-start">开始档案</button>
+      <button class="sim-btn" id="btn-start">开始档案</button>
       <button class="sim-btn" id="btn-load">读取档案</button>
       <button class="sim-btn" id="btn-settings">设置（占位）</button>
     </div>
@@ -229,8 +264,12 @@
 
 <div id="trade-orb" class="hidden" title="点击打开/收起交易窗口">⚖️</div>
 <div id="trade-panel" class="hidden">
-  <div class="trade-head"><span>模拟交易</span><span id="trade-sym">—</span></div>
-  <h3 id="trade-name">—</h3>
+  <div class="trade-head"><span>模拟交易</span></div>
+  <div class="trade-symbol-row">
+    <input type="text" id="trade-sym" class="trade-code-input" maxlength="9" placeholder="六位代码" autocomplete="off" spellcheck="false">
+    <span id="trade-name">—</span>
+  </div>
+  <div id="trade-code-msg" class="trade-code-msg"></div>
   <div class="trade-tabs"><button class="buy active" data-side="buy">买入</button><button class="sell" data-side="sell">卖出</button></div>
   <div class="kv-grid">
     <div><span>现价</span><b id="t-price">—</b></div><div><span>成本</span><b id="t-cost">—</b></div>
@@ -271,10 +310,31 @@
         <span>当前仓位 <b id="dash-pos">—</b></span>
         <span>钻石 <b id="dash-diamond">—</b></span>
       </div>
+      <div class="dash-chart-toolbar">
+        <div class="chart-tabs" id="chart-tabs">
+          <button class="chart-tab active" data-chart="profit">收益曲线</button>
+          <button class="chart-tab" data-chart="asset">资产曲线</button>
+          <button class="chart-tab" data-chart="pos">仓位曲线</button>
+        </div>
+        <div class="chart-ranges" id="chart-ranges">
+          <button class="chart-range active" data-range="all">全部</button>
+          <button class="chart-range" data-range="1m">近一月</button>
+          <button class="chart-range" data-range="3m">近三月</button>
+          <button class="chart-range" data-range="6m">近半年</button>
+          <button class="chart-range" data-range="1y">近一年</button>
+          <button class="chart-range" data-range="2y">近二年</button>
+          <button class="chart-range" data-range="custom">自定义</button>
+        </div>
+        <div class="chart-custom hidden" id="chart-custom">
+          <label>从 <input type="date" id="chart-range-start"></label>
+          <label>至 <input type="date" id="chart-range-end"></label>
+          <button id="chart-range-apply">应用</button>
+        </div>
+      </div>
       <div class="dash-charts">
-        <div class="dash-chart-block"><div class="dash-chart-title">收益曲线（%）</div><div id="profit-chart" class="dash-chart"></div></div>
-        <div class="dash-chart-block"><div class="dash-chart-title">资产曲线（元）</div><div id="asset-chart" class="dash-chart"></div></div>
-        <div class="dash-chart-block"><div class="dash-chart-title">仓位曲线（%）</div><div id="pos-chart" class="dash-chart"></div></div>
+        <div class="dash-chart-block" id="chart-block-profit"><div class="dash-chart-title">收益曲线（%）</div><div id="profit-chart" class="dash-chart"></div></div>
+        <div class="dash-chart-block hidden" id="chart-block-asset"><div class="dash-chart-title">资产曲线（元）</div><div id="asset-chart" class="dash-chart"></div></div>
+        <div class="dash-chart-block hidden" id="chart-block-pos"><div class="dash-chart-title">仓位曲线（%）</div><div id="pos-chart" class="dash-chart"></div></div>
       </div>
       <div class="dash-table-wrap"><table class="dash-table">
         <thead><tr><th>日期</th><th>股票</th><th>持仓量</th><th>持仓金额</th><th>当日买入</th><th>当日卖出</th><th>卖出金额</th><th>盈亏</th><th>备注</th></tr></thead>
@@ -316,6 +376,7 @@ const qs = new URLSearchParams(location.search);
 const Sim = {
   profileId: qs.get('profile') || '', dt: qs.get('dt') || '', mode: qs.get('mode') || 'lhb', state: null,
   current: null, side: 'buy', feeRate: 0, frameReady: false, dashCharts: [], series: [], filterPlan: null,
+  chartTab: 'profit', chartRange: {preset:'all', start:'', end:''}, _fwPriceCache: null, _codeEditing: false,
   async api(path, opts){ const r = await fetch(path, opts); const j = await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.message||j.detail||('请求失败 '+r.status)); return j; },
   async post(path, body){ return this.api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); },
 
@@ -332,7 +393,7 @@ const Sim = {
       <div class="profile-card" data-id="${p.id}">
         <button class="pdel" data-id="${p.id}" title="删除档案">×</button>
         <div class="pname">${p.name}</div>
-        <div class="pval">资产：<b>${fmt(p.asset)}</b> 元<br>初始：${fmt(p.initial_cash)} 元 · ${p.start_date}<br>钻石：${p.diamonds} 枚</div>
+        <div class="pval">资产：<b>${fmt(p.asset)}</b> 元<br>初始：${fmt(p.initial_cash)} 元 · ${p.start_date}<br>当前档案日期：<b>${p.last_date||p.start_date}</b><br>钻石：${p.diamonds} 枚</div>
         <div class="pret ${p.return_pct>=0?'up':'down'}">${p.return_pct>=0?'+':''}${fmt(p.return_pct)}%</div>
       </div>`).join('') : '<div class="empty-tip">暂无档案，点击「开始档案」创建第一个训练账户。</div>';
     $('profile-list').querySelectorAll('.profile-card').forEach(c=>c.onclick=()=>{
@@ -497,8 +558,10 @@ const Sim = {
     try { await this.post('/api/sim/advance',{profile_id:this.profileId,date:nd}); }
     catch(e){ this.toast(e.message || '日期推进失败'); return; }
     this.dt = nd;
-    if (this.mode==='holdings'){
-      // 持仓股池：不刷新股池、不重新请求 K 线数据；只增量揭示下一交易日
+    if (this.mode==='holdings' || this.mode==='watchlist'){
+      // 持仓股 / 自选股池：名单不随日期变化（自选股由用户固定、持仓股由成交决定），
+      // 与持仓股同口径走增量揭示：不刷新股池、不重新请求 /api/stock 与当日股池，只揭示下一交易日，
+      // 消除自选股原先走 else 分支整段重取导致的明显更慢/卡顿。
       try { await this.frameEval(`window.simAdvanceDate(${JSON.stringify(nd)})`); } catch(e){}
     } else {
       // 其它股池：按既有的当日股池逻辑刷新股票池；条件选股用已保存计划重新执行只读查询
@@ -510,10 +573,22 @@ const Sim = {
     }
     await this.refresh();
   },
+  // 交易/展示价格固定前复权：不再取 K 线 bars（bars 随复权模式切换），改由后端口径统一返回。
+  async fwPrice(symbol, dt){
+    const k = symbol+'|'+dt;
+    if(this._fwPriceCache && this._fwPriceCache.k===k) return this._fwPriceCache.v;
+    try{
+      const j = await this.api(`/api/sim/price?symbol=${encodeURIComponent(symbol)}&dt=${encodeURIComponent(dt)}`);
+      this._fwPriceCache = {k, v:j.price};
+      return j.price;
+    }catch(e){ return null; }
+  },
   async currentStock(){
     if(!this.frameReady) return null;
-    const o = this.frameEval(`(()=>{const p=(typeof leftPanel!=='undefined')?leftPanel:null;if(!p||!p.current)return null;const b=p.current.bars.find(x=>x.time===D);return {symbol:p.current.symbol,name:p.current.name,price:b?b.close:null,date:D};})()`);
-    return o && o.symbol ? o : null;
+    const o = this.frameEval(`(()=>{const p=(typeof leftPanel!=='undefined')?leftPanel:null;if(!p||!p.current)return null;return {symbol:p.current.symbol,name:p.current.name,date:D};})()`);
+    if(!o || !o.symbol) return null;
+    o.price = await this.fwPrice(o.symbol, o.date);
+    return o;
   },
   // 从多股持仓中找指定股票（兼容单股时期后端仍返回的 position 字段）
   positionOf(symbol){ return (this.state?.positions||[]).find(p=>p.symbol===symbol)||null; },
@@ -528,7 +603,9 @@ const Sim = {
     }
     this.current = c;
     const pos = this.positionOf(c.symbol);
-    $('trade-sym').textContent = c.symbol; $('trade-name').textContent = c.name||c.symbol;
+    // 代码输入框默认填当前股票的六位无后缀代码；用户正在输入时不覆盖（避免打断手填）。
+    if(document.activeElement !== $('trade-sym')) $('trade-sym').value = String(c.symbol||'').split('.')[0];
+    $('trade-name').textContent = c.name||c.symbol;
     $('t-price').textContent = fmt(c.price,3);
     $('t-cost').textContent = pos ? fmt(pos.cost,3) : '—';
     $('t-qty').textContent = pos ? fmt(pos.quantity,0)+' 股' : '0 股';
@@ -537,8 +614,15 @@ const Sim = {
     const pf = pos && pos.symbol===c.symbol ? pos.profit : 0;
     $('t-profit').textContent = (pf>=0?'+':'')+fmt(pf);
     this.syncQty();
-    $('t-log').innerHTML = (this.state.trades||[]).slice(-20).reverse().map(t=>
-      `<div><b class="${t.side}">${t.side==='buy'?'买入':'卖出'}</b> ${t.date} ${t.symbol} ${t.quantity}股 @${fmt(t.price,3)} 费${fmt(t.fee)} ${t.diamonds_earned?`💎+${t.diamonds_earned}`:''}</div>`).join('')||'<div>暂无交易记录</div>';
+    // 交易记录只显示当前交易窗口股票的记录，切股后随 renderTradePanel 同步过滤
+    const logRows=(this.state.trades||[]).filter(t=>t && t.symbol===c.symbol);
+    $('t-log').innerHTML = logRows.length
+      ? `<table><thead><tr><th>操作</th><th>日期</th><th>股票简称</th><th>交易量</th><th>交易价格</th><th>交易费用</th></tr></thead><tbody>`
+        + logRows.slice(-20).reverse().map(t=>
+          `<tr><td><b class="${t.side}">${t.side==='buy'?'买入':'卖出'}</b></td><td>${t.date}</td><td>${t.name||t.symbol}</td>`
+          + `<td>${t.quantity}股</td><td>${fmt(t.price,3)}</td><td>${fmt(t.fee)}</td></tr>`).join('')
+        + `</tbody></table>`
+      : '<div style="padding:6px 0">暂无交易记录</div>';
   },
   // 独立持仓管理面板：全部持仓一览、估值汇总、一键切换交易标的
   renderPositionsPanel(){
@@ -592,6 +676,36 @@ const Sim = {
     if(sell && pos) $('t-lots').value = Math.floor(pos.available/100) || '';
     await this.renderTradePanel();
     this.toast('已切换交易标的：' + (pos ? this.stockLabel(pos) : symbol));
+  },
+  // 手填代码：六位标准校验 + 热查询；成功切换简称与下方全部交易信息，失败仅提示不切换。
+  async queryCodeInput(){
+    const el = $('trade-sym'), msg = $('trade-code-msg');
+    const raw = (el.value||'').trim().toUpperCase();
+    const m = /^(\d{6})(?:\.(SZ|SH|BJ))?$/.exec(raw);
+    if(!m){
+      el.classList.add('bad');
+      msg.textContent = '查询失败：请输入六位股票代码（可带 .SZ/.SH/.BJ 后缀）';
+      return;
+    }
+    const code6 = m[1];
+    try{
+      const j = await this.api('/api/search?q='+encodeURIComponent(code6));
+      const hit = j.exact && j.exact.symbol6 === code6 ? j.exact : null;
+      if(!hit) throw new Error('未查询到该股票');
+      el.classList.remove('bad'); msg.textContent = '';
+      this.pinnedSymbol = hit.symbol;
+      try { await this.frameEval(`leftPanel.loadStock(${JSON.stringify(hit.symbol)})`); } catch(e){}
+      const price = await this.fwPrice(hit.symbol, this.dt);
+      const pos = this.positionOf(hit.symbol);
+      this.current = pos ? {symbol:hit.symbol, name:hit.name||pos.name, price:pos.last_price, date:this.dt}
+                         : {symbol:hit.symbol, name:hit.name||hit.symbol, price:price, date:this.dt};
+      el.value = code6;
+      await this.renderTradePanel();
+      this.toast('已切换交易标的：' + this.stockLabel(this.current));
+    }catch(e){
+      el.classList.add('bad');
+      msg.textContent = '查询失败：' + (e.message||'未查询到该股票');
+    }
   },
   setSide(side){
     this.side = side;
@@ -713,14 +827,56 @@ const Sim = {
     });
     return out;
   },
-  // 收益 / 资产 / 仓位 三条曲线各自独立成图；原始 this.series 保持逐日全量，仅图表局部聚合展示。
+  // 以训练模式当前日期为基准的日期范围：近一月/三月/半年/一年/二年/自定义。
+  rangeStartFor(preset){
+    const base = this.dt || (this.series[this.series.length-1]||{}).date || new Date().toISOString().slice(0,10);
+    const d = new Date(base+'T00:00:00');
+    const months = { '1m':1, '3m':3, '6m':6, '1y':12, '2y':24 }[preset];
+    if(months){
+      const y=d.getFullYear(), m=d.getMonth()-months;
+      const last=new Date(y, m+1, 0).getDate();
+      d.setDate(Math.min(d.getDate(), last));
+      d.setMonth(m);
+      return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    }
+    return '';
+  },
+  applyChartRange(){
+    const r=this.chartRange;
+    if(r.preset==='all'||!r.start) return this.series.slice();
+    const s=r.start, e=r.end||this.dt||'9999-12-31';
+    return this.series.filter(d=>d.date>=s && d.date<=e);
+  },
+  switchChartTab(name){
+    const key=['profit','asset','pos'].includes(name)?name:'profit';
+    this.chartTab=key;
+    document.querySelectorAll('.chart-tab').forEach(b=>b.classList.toggle('active', b.dataset.chart===key));
+    ['profit','asset','pos'].forEach(k=>{
+      const blk=$('chart-block-'+k); if(blk) blk.classList.toggle('hidden', k!==key);
+    });
+    this.renderDashChart();
+  },
+  setChartRange(preset){
+    const r={preset, start:'', end:''};
+    if(preset==='custom'){
+      $('chart-custom').classList.remove('hidden');
+      return;
+    }
+    $('chart-custom').classList.add('hidden');
+    if(preset!=='all'){ r.start=this.rangeStartFor(preset); r.end=this.dt; }
+    this.chartRange=r;
+    document.querySelectorAll('.chart-range').forEach(b=>b.classList.toggle('active', b.dataset.range===preset));
+    this.renderDashChart();
+  },
+  // 收益 / 资产 / 仓位 三图按 tab 只渲染当前一幅；日期范围统一接管三图的 series。
   renderDashChart(){
-    const ids=['profit-chart','asset-chart','pos-chart'];
-    if(ids.some(id=>!$(id))) return;
+    const key=this.chartTab, id=key+'-chart';
+    if(!$(id)) return;
     this.dashCharts.forEach(c=>{ try{c.dispose();}catch(_){} });
     this.dashCharts=[];
-    const gran=this.dashGranularity(this.series.length);
-    const rows=this.aggregateDashSeries(this.series,gran.key);
+    const src=this.applyChartRange();
+    const gran=this.dashGranularity(src.length);
+    const rows=this.aggregateDashSeries(src,gran.key);
     const dates=rows.map(d=>d.date),
       cs=getComputedStyle(document.documentElement),
       g=n=>cs.getPropertyValue(n).trim(), cyan=g('--cyan')||'#22d3ee', dim=g('--dim')||'#5b7fa6',
@@ -732,7 +888,7 @@ const Sim = {
       {id:'asset-chart', name:'资产',color:'#33d778',unit:'元',val:d=>d.asset,label:d=>fmt(d.asset)+' 元'},
       {id:'pos-chart',   name:'仓位',color:'#ffb82e',unit:'%',val:d=>d.position_pct,label:d=>fmt(d.position_pct)+'%'}
     ];
-    defs.forEach(def=>{
+    defs.filter(def=>def.id===id).forEach(def=>{
       const c=echarts.init($(def.id));
       c.setOption({
         animation:false,
@@ -869,6 +1025,15 @@ window.addEventListener('gfx-themechange', relayThemeToFrame);
 window.addEventListener('gfx-settingschange', e=>relaySettingsToFrame(e.detail));
 
 document.querySelectorAll('.dash-tab').forEach(b=>b.onclick=()=>Sim.switchDashTab(b.dataset.tab));
+document.querySelectorAll('.chart-tab').forEach(b=>b.onclick=()=>Sim.switchChartTab(b.dataset.chart));
+document.querySelectorAll('.chart-range').forEach(b=>b.onclick=()=>Sim.setChartRange(b.dataset.range));
+$('chart-range-apply').onclick=()=>{
+  const s=$('chart-range-start').value, e=$('chart-range-end').value;
+  if(!s||!e||s>e){ Sim.toast('请选择有效的起止日期'); return; }
+  Sim.chartRange={preset:'custom',start:s,end:e};
+  document.querySelectorAll('.chart-range').forEach(b=>b.classList.toggle('active', b.dataset.range==='custom'));
+  Sim.renderDashChart();
+};
 $('sim-home').onclick=e=>{
   if(!$('dashboard').classList.contains('hidden')){ e.preventDefault(); Sim.closeDashboard(); }
 };
@@ -894,6 +1059,10 @@ $('t-money').oninput=()=>Sim.syncMoney();
 $('t-quick').innerHTML=[1/6,1/5,1/4,1/3,1/2,1].map(r=>`<button data-r="${r}">${r===1?'全部':(r*100).toFixed(r===1/6?1:0)+'%'}</button>`).join('');
 $('t-quick').querySelectorAll('button').forEach(b=>b.onclick=()=>Sim.quick(parseFloat(b.dataset.r)));
 $('trade-submit').onclick=()=>Sim.submitOrder();
+// 手填代码：失焦或回车即校验并热查询；成功自动切换，失败仅提示
+$('trade-sym').addEventListener('blur', ()=>{ if(Sim._codeEditing){ Sim._codeEditing=false; Sim.queryCodeInput(); } });
+$('trade-sym').addEventListener('focus', ()=>{ Sim._codeEditing=true; });
+$('trade-sym').addEventListener('keydown', e=>{ if(e.key==='Enter'){ Sim._codeEditing=false; e.preventDefault(); Sim.queryCodeInput(); } });
 
 // 悬浮球拖动 + 点击弹出/收起
 (function(){

@@ -9,14 +9,21 @@
     var root = document.documentElement;
     root.dataset.theme = theme;
     root.classList.toggle('light-mode', light);
-    if (document.body) document.body.classList.toggle('light-mode', light);
+    root.classList.toggle('dark-mode', !light);
+    if (document.body) {
+      document.body.classList.toggle('light-mode', light);
+      document.body.classList.toggle('dark-mode', !light);
+    }
     return { theme: theme, light: light };
   }
   apply();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
       var light = localStorage.getItem(MODE_KEY) === 'light';
-      if (document.body) document.body.classList.toggle('light-mode', light);
+      if (document.body) {
+        document.body.classList.toggle('light-mode', light);
+        document.body.classList.toggle('dark-mode', !light);
+      }
     });
   }
 

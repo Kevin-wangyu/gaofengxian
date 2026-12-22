@@ -121,6 +121,8 @@ def _duck() -> duckdb.DuckDBPyConnection:
     c.execute("SET threads=2")
     p = str(DATA).replace("'", "''")
     c.execute(f"CREATE VIEW daily_bw_view AS SELECT * FROM read_parquet('{p}/daily_bw.parquet')")
+    # 交易与后台价格口径统一用前复权；K线显示模式不再影响成交价/盈亏/收益。
+    c.execute(f"CREATE VIEW daily_fw_view AS SELECT * FROM read_parquet('{p}/daily_fw.parquet')")
     c.execute(f"CREATE VIEW daily_counts_view AS SELECT * FROM read_parquet('{p}/daily_counts.parquet')")
     c.execute(f"CREATE VIEW stocks_view AS SELECT * FROM read_parquet('{p}/stocks.parquet')")
     lhb = DATA / "lhb.parquet"
@@ -134,7 +136,7 @@ def trading_dates() -> list[str]:
         c = _duck()
         try:
             return [r[0] for r in c.execute(
-                "SELECT strftime(dt,'%Y-%m-%d') FROM daily_counts_view ORDER BY dt"
+                "SELECT DISTINCT strftime(dt,'%Y-%m-%d') FROM daily_bw_view ORDER BY dt"
             ).fetchall()]
         finally:
             c.close()
@@ -164,7 +166,7 @@ def close_price(symbol: str, dt: str) -> float | None:
         c = _duck()
         try:
             r = c.execute(
-                "SELECT close FROM daily_bw_view WHERE symbol=? AND dt=CAST(? AS DATE)",
+                "SELECT close FROM daily_fw_view WHERE symbol=? AND dt=CAST(? AS DATE)",
                 [symbol, dt],
             ).fetchone()
             return float(r[0]) if r and r[0] is not None else None
@@ -180,7 +182,7 @@ def _close_map(symbols: set[str], start: str, end: str) -> dict[tuple[str, str],
         try:
             vals = ",".join("?" for _ in symbols)
             rows = c.execute(
-                f"SELECT symbol, strftime(dt,'%Y-%m-%d'), close FROM daily_bw_view "
+                f"SELECT symbol, strftime(dt,'%Y-%m-%d'), close FROM daily_fw_view "
                 f"WHERE symbol IN ({vals}) AND dt BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
                 list(symbols) + [start, end],
             ).fetchall()

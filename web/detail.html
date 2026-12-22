@@ -56,8 +56,13 @@
   .ma-pop label { display:inline-flex; align-items:center; gap:4px; margin:3px 8px 3px 0; font-size:12px; }
   #layout { display:flex; height:calc(100vh - 52px); }
   .panel { flex:1 1 0; min-width:0; display:flex; border-right:1px solid var(--line); }
-  .pool { width:250px; min-width:250px; border-right:1px solid var(--line); background:var(--pool-bg); display:flex; flex-direction:column; transition:width .16s ease,min-width .16s ease; }
-  .pool.collapsed { width:158px; min-width:158px; }
+  .pool { position:relative; width:250px; min-width:250px; border-right:1px solid var(--line); background:var(--pool-bg); display:flex; flex-direction:column; transition:width .16s ease,min-width .16s ease; }
+  .pool.resizing { transition:none; }
+  /* 股票池右边缘拖动把手：贴右边界，拖动只改显示宽度，不改股池口径/滚动/联动 */
+  .pool-resize { position:absolute; right:-4px; top:0; bottom:0; width:8px; cursor:col-resize; z-index:20; }
+  .pool-resize:hover, .pool-resize.dragging { background:color-mix(in srgb,var(--accent) 45%,transparent); }
+  /* 完全收起：整栏不渲染、不占位、无残影；该模式宽度设置不适用 */
+  .pool.collapsed { display:none; }
   .pool-head { display:flex; flex-direction:column; align-items:stretch; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); min-height:44px; flex:none; }
   .pool h2 { font-size:12px; font-weight:500; margin:0; padding:0; color:var(--cyan); flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pool-mode { width:100%; font-size:11px; padding:2px 3px; background:var(--select-bg); color:var(--txt); border:1px solid var(--line); border-radius:4px; flex:none; }
@@ -124,14 +129,30 @@
   /* 置顶总龙是否属于 max20>50% 池：属=绿 / 不属=红，紧跟“总龙”之后 */
   .belong-badge { display:inline-block; margin-left:4px; font-size:9px; line-height:14px; vertical-align:middle; font-weight:700; }
   .belong-badge.yes { color:#26a69a; } .belong-badge.no { color:#ff5b52; }
+  /* 龙虎榜信息窗：独立浮窗（不贴在 K 线版面上），标题栏拖动位置、右下角把手调整大小 */
+  #lhb-toggle { background:var(--select-bg); color:var(--cyan); border:1px solid var(--line); border-radius:4px;
+                padding:5px 10px; cursor:pointer; font-size:12px; }
+  #lhb-toggle.on { background:var(--accent); color:var(--bg); border-color:var(--accent); font-weight:600; }
+  .lhb-win { position:fixed; left:120px; top:72px; width:700px; height:360px; z-index:40;
+    display:none; flex-direction:column; min-width:240px; min-height:140px;
+    background:var(--readout-bg); border:1px solid #ffd54f; border-radius:6px;
+    box-shadow:0 10px 40px #000b; font-size:11px; line-height:1.5; color:var(--txt); }
+  .lhb-win.show { display:flex; }
+  .lhb-win-head { display:flex; align-items:center; gap:10px; cursor:move; user-select:none;
+    padding:6px 10px; border-bottom:1px solid var(--line); background:#ffffff08; }
+  .lhb-win-title { color:#ffd54f; font-weight:600; }
+  .lhb-win-tip { color:var(--dim); font-size:10px; margin-left:auto; }
+  .lhb-win-close { background:transparent; border:1px solid var(--line); color:var(--dim); cursor:pointer;
+    border-radius:4px; padding:1px 6px; font-size:12px; }
+  .lhb-win-close:hover { color:#ff6b6b; border-color:#ff6b6b; }
+  .lhb-win-body { flex:1; min-height:0; overflow:auto; padding:8px; }
+  .lhb-win-resize { position:absolute; right:0; bottom:0; width:16px; height:16px; cursor:nwse-resize;
+    background:linear-gradient(135deg, transparent 50%, #ffd54f88 50%, #ffd54f88 62%, transparent 62%); }
   /* 龙虎榜信息框：左右两栏容器。框1（汇总/紧凑）在左，框2（对抗图+席位表）在右 */
-  .lhb-box { position:fixed; left:196px; top:36px; z-index:11; display:none;
-    max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow:auto;
-    background:transparent; border:0; border-radius:5px; padding:0;
-    font-size:11px; line-height:1.5; color:var(--txt); pointer-events:none; }
+  .lhb-box { display:flex; align-items:flex-start; gap:8px; }
   .lhb-box.show { display:flex; align-items:flex-start; gap:8px; }
-  .lhb-pane { background:var(--readout-bg); border:1px solid #ffd54f; border-radius:5px;
-    padding:8px 10px; box-shadow:0 4px 20px #0007; }
+  .lhb-pane { background:#ffffff05; border:1px solid var(--line); border-radius:5px;
+    padding:8px 10px; }
   .lhb-pane.hidden { display:none; }
   .lhb-pane1 { flex:0 0 180px; width:180px; min-width:180px; }
   .lhb-pane2 { flex:0 0 460px; width:460px; min-width:460px; }
@@ -231,6 +252,7 @@
     <span class="thermo-icon" id="thermo-icon">❄️</span><span class="ml-temp" id="ml-temperature"></span>
   </span>
   <div class="controls">
+    <button id="lhb-toggle" title="打开/关闭龙虎榜信息窗口">龙虎榜</button>
     <button id="compare-toggle" title="开启/关闭两股对比">两股对比</button>
     <label>K线 <select id="period"><option value="day">日线</option><option value="week">周线</option><option value="month">月线</option></select></label>
     <label>复权 <select id="adj"><option value="backward">后复权</option><option value="forward">前复权</option></select></label>
@@ -240,6 +262,7 @@
 <div id="layout">
   <section class="panel" id="panel-left">
     <aside class="pool" id="pool">
+      <div class="pool-resize" id="pool-resize" title="拖动调整股池宽度（双击恢复默认）"></div>
       <div class="pool-head">
         <h2 class="pool-title" id="pool-title">当日股票池</h2>
         <select class="pool-mode" id="pool-mode" title="股池展示方式">
@@ -255,7 +278,6 @@
     <main class="main" id="main">
       <div class="info" id="info">选择左侧股票查看 K 线</div>
       <div class="readout" id="readout"></div>
-      <div class="lhb-box" id="lhb-box"></div>
       <div class="chart-wrap" id="chart-wrap">
         <div class="chart-stack" id="chart-stack">
           <div class="kline" id="kline">
@@ -328,6 +350,16 @@
   </section>
   <section class="panel" id="panel-right" style="display:none"></section>
 </div>
+<!-- 龙虎榜信息独立窗口：与 K 线版面分离，标题栏拖动位置、右下角把手调整大小 -->
+<div class="lhb-win" id="lhb-win">
+  <div class="lhb-win-head" id="lhb-win-head">
+    <span class="lhb-win-title">🐉 龙虎榜信息</span>
+    <span class="lhb-win-tip">拖动标题栏移动 · 右下角调整大小</span>
+    <button class="lhb-win-close" id="lhb-win-close" title="关闭">✕</button>
+  </div>
+  <div class="lhb-win-body"><div class="lhb-box" id="lhb-box"></div></div>
+  <div class="lhb-win-resize" id="lhb-win-resize" title="拖动调整窗口大小"></div>
+</div>
 <script>
 const params = new URLSearchParams(location.search);
 let D = params.get('dt') || '';
@@ -365,6 +397,9 @@ function toggleWatch(sym){
 window.Watchlist = { all:loadWatchlist, has:isWatched, toggle:toggleWatch };
 // 仅简称/仅代码/完全收起时按实际文本宽度定宽：列表文本或收起态当前股文本，留 38px 给 padding/边框/滚动余量。
 function measurePoolWidth(mode,panel){
+  // 悬浮设置里为该模式配置的默认宽度优先（各模式独立、互不串扰）；未配置才按内容自动测量
+  const cfgW = (window.GSettings && GSettings.getPoolWidth) ? GSettings.getPoolWidth(mode) : null;
+  if (cfgW != null) return cfgW;
   if (mode==='both') return 250;
   // 完全收起沿用上一档明细粒度（简称/代码），让股池也真正收窄
   const eff = (mode==='collapsed') ? (panel.lastDetailMode==='code'?'code':'name') : mode;
@@ -492,6 +527,42 @@ let showLhb = (window.GSettings && GSettings.getShowLhb) ? GSettings.getShowLhb(
 let showReadout = (window.GSettings && GSettings.getShowReadout) ? GSettings.getShowReadout() : true;
 let showLhb1 = (window.GSettings && GSettings.getShowLhb1) ? GSettings.getShowLhb1() : true;
 let showLhb2 = (window.GSettings && GSettings.getShowLhb2) ? GSettings.getShowLhb2() : true;
+// 默认显示 K 线数量：null=沿用现有默认（日线 800+200，其它 120+40）；否则为 120/360/540/720/960 之一
+let klineCount = (window.GSettings && GSettings.getKlineCount) ? GSettings.getKlineCount() : null;
+// 默认 K 线复权：null=沿用页面现有默认（后复权）；否则为 forward/backward，首屏即应用
+const defKlineAdj = (window.GSettings && GSettings.getKlineAdj) ? GSettings.getKlineAdj() : null;
+if (defKlineAdj === 'forward' || defKlineAdj === 'backward'){
+  const adjSel = document.getElementById('adj');
+  if (adjSel) adjSel.value = defKlineAdj;
+}
+// 默认可视窗口：手动设置时总根数=klineCount（80% 在 D 左、20% 在 D 右）；未设置时保留原口径
+function klineWindow(period){
+  if (klineCount != null){
+    const after = Math.max(1, Math.round(klineCount*0.2));
+    return { before: Math.max(1, klineCount-after), after };
+  }
+  return { before: period==='day'?800:120, after: period==='day'?200:40 };
+}
+// 设置修改默认 K 线数量后即时生效：按当前股票/日期重设可视窗口，不重新请求数据、不改口径
+function reapplyKlineWindow(){
+  const period=document.getElementById('period').value;
+  const {before,after}=klineWindow(period);
+  panels.forEach(p=>{
+    const data=p.current; if(!data || !data.bars.length) return;
+    let idx=data.bars.findIndex(b=>b.time===D);
+    if(idx<0 && period!=='day'){
+      const grp=period==='month'?D.slice(0,7):(()=>{const d=new Date(D+'T00:00:00');d.setDate(d.getDate()-d.getDay()+1);return localDate(d);})();
+      idx=data.bars.findIndex(b=>b.group===grp);
+    }
+    if(idx<0) idx=Math.min(data.anchor_pos||0,data.bars.length-1);
+    const range={from:Math.max(0,idx-before),to:Math.min(data.bars.length-1,idx+after)};
+    requestAnimationFrame(()=>{
+      p.viewEmitter=true; p.syncing.on=true;
+      try{ [p.chart,p.chartTurn,p.chartRank].forEach(c=>c.timeScale().setVisibleLogicalRange(range)); }
+      finally{ p.syncing.on=false; p.viewEmitter=false; p.suppressViewEmitUntil=0; }
+    });
+  });
+}
 // 当日总龙头/情绪数据（按 D 日精确匹配；无数据时为 null），由 /api/mainline/day 载入。
 // 总龙头的 code 源数据恒为 null，置顶靠 leader_symbol（后端按名称解析）。
 let mainlineDay = null;
@@ -1006,6 +1077,7 @@ class Panel {
     // 对比右栏：无全局自定义时默认仅简称；有自定义时尊重用户默认选项
     this.poolMode=(mode==='similar' && !_customPool)?'name':_defMode;
     this.lastDetailMode=(this.poolMode==='code')?'code':'name';
+    this.poolUserWidth=null;  // 右边缘拖动后的显示宽度覆盖；null=按展示模式自动定宽。仅视觉，不改口径/滚动/联动
     this.lhbDayCodes=new Set();  // D 日上榜股票（6 位代码）→ 股票池标注
     this.lhbDays=new Set();      // 当前股票全部上榜日期 → K 线标注
     this.lhbCache=new Map();     // (symbol|dt) → 当日龙虎榜详情
@@ -1303,6 +1375,7 @@ class Panel {
   bindEvents(){
     const pm=this.q('pool-mode');
     if (pm) pm.onchange=()=>this.setPoolMode(pm.value);
+    this.bindPoolResize();
     this.bindChipResize();
     this.bindSubResize();
     ['turn','rank'].forEach(slot=>{
@@ -1454,7 +1527,7 @@ class Panel {
         try { if (c.clearCrosshairPosition) c.clearCrosshairPosition(); else c.clearCrosshair(); } catch(e){}
       });
       this.cancelHoverTimer();
-      const lb=this.q('lhb-box'); if(lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+      const lb=document.getElementById('lhb-box'); if(lb){ lb.classList.remove('show'); lb.innerHTML=''; }
       this.activateRightEdge();
     } else {
       const t=this.lastHoverTime||this.rightEdgeTime();
@@ -1515,6 +1588,33 @@ class Panel {
       });
     });
   }
+  /* 股票池右边缘拖动调宽：只改 pool 显示宽度，不改股池口径/筛选/排序/选择/滚动/联动 */
+  bindPoolResize(){
+    const handle=this.q('pool-resize'), pool=this.root.querySelector('.pool');
+    if (!handle || !pool || handle.__bound) return;
+    handle.__bound=true;
+    let active=false, sx=0, sw=0;
+    handle.addEventListener('pointerdown', e=>{
+      if (e.button!==0) return;
+      e.preventDefault(); e.stopPropagation();
+      active=true; sx=e.clientX; sw=pool.getBoundingClientRect().width;
+      pool.classList.add('resizing'); handle.classList.add('dragging');
+      try{ handle.setPointerCapture(e.pointerId); }catch(_){}
+    });
+    handle.addEventListener('pointermove', e=>{
+      if (!active) return;
+      e.preventDefault();
+      const w=Math.max(84,Math.min(600,Math.round(sw+(e.clientX-sx))));
+      this.poolUserWidth=w;
+      pool.style.width=w+'px'; pool.style.minWidth=w+'px';
+      requestAnimationFrame(()=>this.syncChartWidths());
+    });
+    const end=()=>{ if (!active) return; active=false; pool.classList.remove('resizing'); handle.classList.remove('dragging'); };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    // 双击把手恢复按展示模式自动定宽
+    handle.addEventListener('dblclick', e=>{ e.preventDefault(); e.stopPropagation(); this.poolUserWidth=null; this.applyPoolMode(); });
+  }
   /* 筹码框拖动伸缩：拖动把手改右列宽度，保持三处左对齐与日期可见 */
   bindChipResize(){
     const handle=this.q('chip-resize'), col=this.q('right-col');
@@ -1555,10 +1655,13 @@ class Panel {
   renderReadout(t, bar, sec){
     if (!bar){ this.q('readout').innerHTML=''; return; }
     const mas = MA_N.filter(n=>(maCfg[document.getElementById('period').value]||[]).includes(n))
-      .map(n=>`MA${n} <b>${f(bar['ma'+n])}</b>`).join('<br>');
+      // 均线名称与数值直接复用主图均线颜色 MA_COLOR[n]（唯一配置源），不在信息框另写颜色值、不改主图
+      .map(n=>`<span style="color:${MA_COLOR[n]}">MA${n} <b style="color:${MA_COLOR[n]}">${f(bar['ma'+n])}</b></span>`).join('<br>');
     const zCls = bar.zone===2?'rd-z2':(bar.zone===1?'rd-z1':'');
     const zTxt = bar.zone===2?' <span class="rd-z2">◆亮</span>':(bar.zone===1?' <span class="rd-z1">◆中亮</span>':'');
     const rankPct = (sec && sec.rank_n && sec.rank_total) ? (100*(1-(sec.rank_n-1)/sec.rank_total)).toFixed(1) : '-';
+    // 需求2：左上角当日信息框显示当日 OCHL（开/收/高/低），按 O→C→H→L 顺序，随当前股票与当日切换同步更新
+    const ochl = `<br>O <b>${f(bar.open)}</b> C <b>${f(bar.close)}</b> H <b>${f(bar.high)}</b> L <b>${f(bar.low)}</b>`;
     // 需求2：左上角当日信息显示当日涨跌幅（pct 由后复权收盘价计算）
     const pct = (bar.pct!=null && isFinite(bar.pct))
       ? `<br>涨跌 <b style="color:${bar.pct>=0?'#ff6b6b':'#26a69a'}">${bar.pct>=0?'+':''}${Number(bar.pct).toFixed(2)}%</b>` : '';
@@ -1570,7 +1673,7 @@ class Panel {
       return `<br><span style="color:${buy?'#ff6b6b':'#26c6da'}">${buy?'买入':'卖出'}</span>`
         + ` <b>${Number(x.quantity)||0} 股</b> @ <b>${f(x.price)}</b>`;
     }).join('');
-    this.q('readout').innerHTML = `<b>${t}</b>${zTxt} 读数` + pct + '<br>' + mas
+    this.q('readout').innerHTML = `<b>${t}</b>${zTxt} 读数` + ochl + pct + '<br>' + mas
       + (sec?`<br>换手 <b>${f(sec.fhsl)}%</b> · 5日均 <b>${f(sec.fhsl_ma5)}%</b>`
         +`<br>排名 <b>${sec.rank_n ?? '-'}/${sec.rank_total ?? '-'}</b> · 分位 <b>${rankPct}%</b>`:'')
       + tradeHtml;
@@ -1583,13 +1686,17 @@ class Panel {
     this.hoverTimer = setTimeout(()=>{
       this.hoverTimer = null;
       // 抓手模式不显示龙虎榜当日信息（数值取最右K线，且不弹当日悬浮框）
-      if (this.hoverPendingT === t){ this.renderSide(t); if (!this.handMode) this.renderLhb(t); }
+      if (this.hoverPendingT === t){
+        this.renderSide(t);
+        this.rememberHover(t);  // 记录当前 hover 日期，供独立窗口打开时定位内容
+        if (!this.handMode) this.renderLhb(t);  // 只更新窗口内容，是否显示由按钮控制
+      }
     }, 200);
   }
   cancelHoverTimer(){
     if (this.hoverTimer){ clearTimeout(this.hoverTimer); this.hoverTimer=null; }
     this.hoverPendingT=null;
-    const lb=this.q('lhb-box'); if (lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+    // 独立龙虎榜窗口是持久窗口：鼠标离开 K 线不再清空其内容，仅由「龙虎榜」按钮/换股主动清理。
   }
 
   async renderSide(t){
@@ -1623,7 +1730,7 @@ class Panel {
     } catch(e){ this.lhbDayCodes=new Set(); }
   }
   async renderLhb(t){
-    const box=this.q('lhb-box');
+    const box=document.getElementById('lhb-box');
     if (!box) return;
     if (this.handMode || !showLhb || !this.current || !t){ box.classList.remove('show'); box.innerHTML=''; return; }
     const sym=this.current.symbol, key=sym+'|'+t, seq=++this.lhbSeq;
@@ -1688,17 +1795,9 @@ class Panel {
           +`<div class="reason">上榜原因：${esc(d.reason||'-')}</div>`
         +`</div>`
         +`<div class="${pane2Cls}">`+battle+seatTbl+`</div>`;
-      // 龙虎框改为 fixed 定位：以 readout 屏幕右缘为起点，受窗口右边界约束自动向左翻转，
-      // 保证左右栏（尤其窄右栏）两框都不溢出屏幕、不遮挡 readout。
+      // 龙虎榜信息写入独立窗口（不再贴 K 线版面），内容保持窗口1/窗口2两栏不变。
+      // 窗口是否为显示态完全由「龙虎榜」按钮控制，hover 只更新内容不自动弹窗。
       box.classList.add('show');
-      const ro=this.q('readout');
-      const rr=ro?ro.getBoundingClientRect():null;
-      const rect=box.getBoundingClientRect(); // 先渲染再量真实宽度（两 pane 显隐已应用）
-      let left=rr ? rr.right+8 : (rect.left||196);
-      left=Math.min(left, window.innerWidth-rect.width-8);
-      left=Math.max(8,left);
-      box.style.left=Math.round(left)+'px';
-      box.style.top=(rr?Math.round(rr.top):36)+'px';
     };
     if (this.lhbCache.has(key)){ paint(this.lhbCache.get(key)); return; }
     box.classList.remove('show');
@@ -1707,10 +1806,46 @@ class Panel {
       this.lhbCache.set(key,d); paint(d);
     } catch(e){ if (seq===this.lhbSeq) box.classList.remove('show'); }
   }
+  // 窗口开关：按钮点击切换独立窗口显示；关闭时清空内容并复位按钮态
+  toggleLhbWin(){
+    const win=document.getElementById('lhb-win'), tg=document.getElementById('lhb-toggle');
+    if (!win || !tg) return;
+    const opening=!win.classList.contains('show');
+    if (opening){
+      win.classList.add('show'); tg.classList.add('on');
+      // 打开时若有当前 hover 的股票/日期则重新渲染，否则按当前交易日渲染
+      if (this.current) this.renderLhb(this.lastHoverT || this.lastHoverTime || D || this.rightEdgeTime());
+    } else {
+      win.classList.remove('show'); tg.classList.remove('on');
+      const box=document.getElementById('lhb-box'); if (box){ box.classList.remove('show'); box.innerHTML=''; }
+    }
+  }
+  rememberHover(t){ this.lastHoverT=t; }
   async refreshLhbMarkers(){
     if (!this.candle) return;
     const sym=this.current && this.current.symbol;
     const bars=(this.current && this.current.bars)||[];
+    // 需求49/52：所有 K 线界面在当前日期所在 K 线上标注"今"字。D 为全局当前日期，随下一日推进更新；
+    // 日线按 bar.time===D 定位；周/月线按周期区间包含 D 定位（bar.group 为自然周周一 / YYYY-MM，
+    // 与后端 date_trunc('week',dt) / strftime(dt,'%Y-%m') 同口径），不要求 bar.time 等于 D。
+    // 仅当本面板 K 线存在包含 D 的那一根时标注（避免停牌/无数据时错位）；setMarkers 为全量替换，
+    // 故旧日期的"今"字会在下一次刷新时自动移除，不会残留或重复。
+    let todayBar = null;
+    if (D){
+      const period=document.getElementById('period').value;
+      if (period==='day') todayBar = bars.find(b=>b.time===D) || null;
+      else {
+        const d=new Date(D+'T00:00:00');
+        // ISO 周一（周一=0..周日=6），与后端 date_trunc('week') 及 Python weekday() 一致
+        const grp = period==='month'
+          ? D.slice(0,7)
+          : localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate()-((d.getDay()+6)%7)));
+        todayBar = bars.find(b=>b.group===grp) || null;
+      }
+    }
+    const todayMarker = todayBar
+      ? {time:todayBar.time, position:'aboveBar', shape:'circle', color:'#00e5ff', size:1, text:'今'} : null;
+    const withToday = (arr)=>{ if (todayMarker) arr.push(todayMarker); return arr; };
     // 模拟交易成交标记：B 买 / S 卖，始终保留（不受龙虎榜开关影响）；同一日同向多笔只标一次。
     const tradeMarkers=[];
     const seenTrade=new Set();
@@ -1724,7 +1859,7 @@ class Panel {
     });
     const isLeader = !!(mainlineDay && mainlineDay.hit && leaderSymbol && this.current && this.current.symbol===leaderSymbol);
     if (!showLhb && !isLeader){
-      tradeMarkers.sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+      withToday(tradeMarkers).sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
       try{this.candle.setMarkers(tradeMarkers);}catch(e){}
       return;
     }
@@ -1746,7 +1881,7 @@ class Panel {
       markers = markers.filter(m=>m.time!==D);
       if (bars.some(b=>b.time===D)) markers.push({time:D, position:'aboveBar', shape:'circle', color:'#ff1744', size:2, text:'龙'});
     }
-    markers = markers.concat(tradeMarkers);
+    markers = withToday(markers.concat(tradeMarkers));
     // LightweightCharts 要求 markers 按 time 升序，否则整组被拒（红标曾被 push 到末尾导致静默丢失，只剩黄标）
     markers.sort((a,b)=> a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
     try { this.candle.setMarkers(markers); } catch(e){ console.warn('setMarkers failed', e); }
@@ -1794,7 +1929,7 @@ class Panel {
     this.lastHoverTime=null;
     this.cancelHoverTimer();
     this.q('readout').innerHTML='';
-    const lb=this.q('lhb-box'); if (lb){ lb.classList.remove('show'); lb.innerHTML=''; }
+    const lb=document.getElementById('lhb-box'); if (lb){ lb.classList.remove('show'); lb.innerHTML=''; }
     const side=this.q('side-content');
     if (side) side.innerHTML='<div class="empty" style="padding:8px;font-size:11px">涨停基因 · 悬停 K 线查看</div>';
     this.limitupSeq=(this.limitupSeq||0)+1;
@@ -1957,9 +2092,17 @@ class Panel {
   applyPoolMode(){
     const pool=this.root.querySelector('.pool');
     if (pool){
-      pool.classList.toggle('collapsed', this.poolMode==='collapsed');
-      const w=measurePoolWidth(this.poolMode,this);
-      pool.style.width=w+'px'; pool.style.minWidth=w+'px';
+      const collapsed=this.poolMode==='collapsed';
+      pool.classList.toggle('collapsed', collapsed);
+      if (collapsed){
+        // 完全收起：整栏 display:none，不渲染任何股池元素、不占位、无残影；
+        // 该模式下宽度设置不再生效，清掉内联宽度避免残留影响后续切回。
+        pool.style.width=''; pool.style.minWidth='';
+      } else {
+        // 拖动后的显示宽度优先；仅双击把手恢复为按展示模式自动定宽
+        const w=(this.poolUserWidth!=null)?this.poolUserWidth:measurePoolWidth(this.poolMode,this);
+        pool.style.width=w+'px'; pool.style.minWidth=w+'px';
+      }
     }
     const sel=this.q('pool-mode');
     if (sel) sel.value=this.poolMode;
@@ -2021,7 +2164,7 @@ class Panel {
     const seq=++this.loadSeq;  // 使在途 loadStock 响应作废
     this.q('info').textContent='该基准股票当日无形态相似股';
     this.q('readout').innerHTML='';
-    const lb=this.q('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
+    const lb=document.getElementById('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
     const side=this.q('side-content'); if(side) side.innerHTML='<div class="empty" style="padding:10px;font-size:11px">涨停基因 · 无相似股</div>';
     try { if(this.candle) this.candle.setData([]); } catch(e){}
     MA_N.forEach(n=>{ try{ if(this.maSeries[n]) this.maSeries[n].setData([]); }catch(e){} });
@@ -2101,7 +2244,7 @@ class Panel {
     // 用户主动悬停/移动十字线/抓手等操作仍会触发 activateAt 正常展示。
     this.cancelHoverTimer();
     this.q('readout').innerHTML='';
-    const _lb=this.q('lhb-box'); if(_lb){ _lb.classList.remove('show'); _lb.innerHTML=''; }
+    const _lb=document.getElementById('lhb-box'); if(_lb){ _lb.classList.remove('show'); _lb.innerHTML=''; }
     const _side=this.q('side-content'); if(_side) _side.innerHTML='<div class="empty" style="padding:10px;font-size:11px">涨停基因 · 悬停 K 线查看</div>';
     this.limitupSeq=(this.limitupSeq||0)+1;  // 作废上一只股票在途的涨停基因请求
     this.drawChips(null);
@@ -2119,7 +2262,7 @@ class Panel {
       idx=data.bars.findIndex(b=>b.group===grp);
     }
     if (idx<0) idx=Math.min(data.anchor_pos||0,data.bars.length-1);
-    const before=period==='day'?800:120, after=period==='day'?200:40;
+    const {before,after}=klineWindow(period);
     const range={from:Math.max(0,idx-before),to:Math.min(data.bars.length-1,idx+after)};
     requestAnimationFrame(()=>{
       // 先同步宽度：applyOptions 会按固定 barSpacing 重算可视范围；必须放在设窗口之前，
@@ -2254,6 +2397,48 @@ function bindGlobal(){
     }
     btn.classList.add('on'); btn.textContent='关闭对比';
   };
+  // 龙虎榜独立窗口：按钮开关 + 标题栏拖动 + 右下角把手调整大小
+  const lhbBtn=document.getElementById('lhb-toggle');
+  if (lhbBtn) lhbBtn.onclick=()=>{ if (leftPanel) leftPanel.toggleLhbWin(); };
+  const lhbClose=document.getElementById('lhb-win-close');
+  if (lhbClose) lhbClose.onclick=()=>{ if (leftPanel) leftPanel.toggleLhbWin(); };
+  const win=document.getElementById('lhb-win'), head=document.getElementById('lhb-win-head'),
+        rz=document.getElementById('lhb-win-resize');
+  if (win && head){
+    let drag=null;
+    head.addEventListener('pointerdown',e=>{
+      if (e.target.id==='lhb-win-close') return;
+      const r=win.getBoundingClientRect();
+      drag={x:e.clientX,y:e.clientY,l:r.left,t:r.top};
+      head.setPointerCapture(e.pointerId); e.preventDefault();
+    });
+    head.addEventListener('pointermove',e=>{
+      if (!drag) return;
+      const maxL=window.innerWidth-60, maxT=window.innerHeight-40;
+      win.style.left=Math.max(0,Math.min(drag.l+e.clientX-drag.x,maxL))+'px';
+      win.style.top=Math.max(0,Math.min(drag.t+e.clientY-drag.y,maxT))+'px';
+    });
+    const endDrag=e=>{ if (drag){ drag=null; try{head.releasePointerCapture(e.pointerId);}catch(_){} } };
+    head.addEventListener('pointerup',endDrag);
+    head.addEventListener('pointercancel',endDrag);
+  }
+  if (win && rz){
+    let resize=null;
+    rz.addEventListener('pointerdown',e=>{
+      const r=win.getBoundingClientRect();
+      resize={x:e.clientX,y:e.clientY,w:r.width,h:r.height};
+      rz.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation();
+    });
+    rz.addEventListener('pointermove',e=>{
+      if (!resize) return;
+      const w=Math.max(240,Math.min(resize.w+e.clientX-resize.x,window.innerWidth-win.getBoundingClientRect().left-8));
+      const h=Math.max(140,Math.min(resize.h+e.clientY-resize.y,window.innerHeight-win.getBoundingClientRect().top-8));
+      win.style.width=w+'px'; win.style.height=h+'px';
+    });
+    const endResize=e=>{ if (resize){ resize=null; try{rz.releasePointerCapture(e.pointerId);}catch(_){} } };
+    rz.addEventListener('pointerup',endResize);
+    rz.addEventListener('pointercancel',endResize);
+  }
 }
 
 if (SIM_CTX){
@@ -2342,9 +2527,9 @@ async function simAdvanceDate(next){
 window.simSetDate = simSetDate;
 window.simAdvanceDate = simAdvanceDate;
 updateDateNav();
-// 复用既有 /api/counts 的交易日全集，无需新增后端接口
-fetch('/api/counts').then(r=>r.json()).then(rows=>{
-  tradeDates=(Array.isArray(rows)?rows:[]).map(x=>x.dt).filter(Boolean);
+// 交易日历取完整日线日历（/api/counts 仅含命中日，会在 11-20 截断，导致下一日不可点/上一日跳回）
+fetch('/api/trade_dates').then(r=>r.json()).then(rows=>{
+  tradeDates=(Array.isArray(rows)?rows:[]).map(x=>(typeof x==='string'?x:x.dt)).filter(Boolean);
   updateDateNav();
 }).catch(()=>{});
 buildMaPanel();
@@ -2371,13 +2556,27 @@ window.addEventListener('gfx-settingschange',e=>{
     // applyTheme 会按新模式重设 K 线/成交量颜色并保留当前可视窗口
     panels.forEach(p=>p.applyTheme());
   }
+  if (e.detail.klineCount != null && e.detail.klineCount !== klineCount){
+    klineCount = e.detail.klineCount;
+    reapplyKlineWindow();
+  }
+  // 默认复权变更：更新下拉并即时重载各面板（副图换手率/分位与复权无关，主图 OHLC 按新复权重取）
+  if (e.detail.klineAdj === 'forward' || e.detail.klineAdj === 'backward'){
+    const adjSel = document.getElementById('adj');
+    if (adjSel && adjSel.value !== e.detail.klineAdj){
+      adjSel.value = e.detail.klineAdj;
+      panels.forEach(p=>{p.cancelHoverTimer(); if(p.current)p.loadStock(p.current.symbol);});
+    }
+  }
   panels.forEach(p=>{
+    // 各模式默认宽度改动后，清除拖动覆盖值，让该模式新配置的默认宽度立即生效并保持
+    if (e.detail.poolWidths) p.poolUserWidth = null;
     p.setPoolMode(e.detail.poolMode);
     p.refreshLhbMarkers();
     const ro=p.q('readout'); if(ro) ro.style.display = showReadout ? '' : 'none';
-    const lb=p.q('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
-    // 已渲染的龙虎框在未移出鼠标时即时应用框1/框2显隐
-    const p1=p.root.querySelector('.lhb-pane1'), p2=p.root.querySelector('.lhb-pane2');
+    const lb=document.getElementById('lhb-box'); if(lb){lb.classList.remove('show');lb.innerHTML='';}
+    // 已渲染的龙虎框在未移出鼠标时即时应用框1/框2显隐（全局独立窗口内）
+    const p1=document.querySelector('#lhb-box .lhb-pane1'), p2=document.querySelector('#lhb-box .lhb-pane2');
     if(p1) p1.classList.toggle('hidden', !showLhb1);
     if(p2) p2.classList.toggle('hidden', !showLhb2);
   });
