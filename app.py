@@ -864,6 +864,8 @@ def api_stock(
         secondary = []
         for key, g in sorted(groups.items()):
             sf, rn, rt = rank_map.get((key, symbol), (None, None, None))
+            gi = [x[1] for x in g]
+            # fhsl_ma5 沿用「组内日线5日均换手率的均值」作为周期均线，保持原有口径不变。
             secondary.append({
                 "time": g[-1][0]["dt"], "group": key,
                 "fhsl": sf,
