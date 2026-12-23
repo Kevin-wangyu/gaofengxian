@@ -513,6 +513,35 @@
     applyThemeUI();
   }
 
+  // 已保存的条件选股：自然语言 + 编译后的结构化计划（同源 iframe 共享 localStorage）。
+  // 快捷执行只 POST /api/sim/filter/run，不调用 AI、不重新解析自然语言，日期由调用方按当前 D 传入。
+  const KEY_SAVED_FILTERS = 'gfx_saved_filters_v1';
+  const MAX_SAVED_FILTERS = 30;
+  function getSavedFilters() {
+    let list = null;
+    try { list = JSON.parse(localStorage.getItem(KEY_SAVED_FILTERS) || '[]'); } catch (e) {}
+    if (!Array.isArray(list)) return [];
+    return list.filter(x => x && typeof x.query === 'string' && x.query.trim() && x.plan && typeof x.plan === 'object')
+      .map(x => ({ id: String(x.id || ''), query: x.query.trim(), plan: x.plan, explain: String(x.explain || '') }));
+  }
+  function addSavedFilter(query, plan, explain) {
+    const q = String(query || '').trim(), p = String(plan || '');
+    if (!q || !p) return null;
+    const list = getSavedFilters().filter(x => x.query !== q);
+    const id = 'sf-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    const entry = { id, query: q, plan, explain: String(explain || '') };
+    list.unshift(entry);
+    while (list.length > MAX_SAVED_FILTERS) list.pop();
+    try { localStorage.setItem(KEY_SAVED_FILTERS, JSON.stringify(list)); } catch (e) {}
+    return entry;
+  }
+  function getSavedFilter(id) { return getSavedFilters().find(x => x.id === id) || null; }
+  function removeSavedFilter(id) {
+    const list = getSavedFilters().filter(x => x.id !== id);
+    try { localStorage.setItem(KEY_SAVED_FILTERS, JSON.stringify(list)); } catch (e) {}
+  }
+  window.GSavedFilters = { all: getSavedFilters, add: addSavedFilter, get: getSavedFilter, remove: removeSavedFilter, KEY: KEY_SAVED_FILTERS };
+
   window.GSettings = { init, getPoolMode, hasCustomPoolMode, getPoolWidths, getPoolWidth, getShowLhb, getShowReadout, getShowLhb1, getShowLhb2, getKlineColorMode, getKlineCount, getKlineAdj, getAiConfig, emit,
     open: () => { const m = $('gset-mask'); if (m) { m.classList.add('show'); applyThemeUI(); loadMeta(); } } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

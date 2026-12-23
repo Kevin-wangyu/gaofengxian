@@ -116,7 +116,17 @@ def _new_id() -> str:
 
 
 # ---------- 行情 / 交易日 ----------
-def _duck() -> duckdb.DuckDBPyConnection:
+_DUCK_CACHE: dict = {"key": None, "con": None}
+
+
+def _master_duck() -> duckdb.DuckDBPyConnection:
+    """复用按数据文件 mtime 失效的内存 DuckDB 主连接，避免每次请求重建 5 个 VIEW。"""
+    bw = DATA / "daily_bw.parquet"
+    lhb = DATA / "lhb.parquet"
+    key = (bw.stat().st_mtime_ns if bw.exists() else 0,
+           lhb.stat().st_mtime_ns if lhb.exists() else 0)
+    if _DUCK_CACHE["key"] == key and _DUCK_CACHE["con"] is not None:
+        return _DUCK_CACHE["con"]
     c = duckdb.connect(":memory:")
     c.execute("SET threads=2")
     p = str(DATA).replace("'", "''")
@@ -125,21 +135,36 @@ def _duck() -> duckdb.DuckDBPyConnection:
     c.execute(f"CREATE VIEW daily_fw_view AS SELECT * FROM read_parquet('{p}/daily_fw.parquet')")
     c.execute(f"CREATE VIEW daily_counts_view AS SELECT * FROM read_parquet('{p}/daily_counts.parquet')")
     c.execute(f"CREATE VIEW stocks_view AS SELECT * FROM read_parquet('{p}/stocks.parquet')")
-    lhb = DATA / "lhb.parquet"
     if lhb.exists():
         c.execute(f"CREATE VIEW lhb_view AS SELECT * FROM read_parquet('{str(lhb).replace(chr(39), chr(39)*2)}')")
+    old = _DUCK_CACHE["con"]
+    _DUCK_CACHE.update({"key": key, "con": c})
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
     return c
 
 
+def _duck() -> duckdb.DuckDBPyConnection:
+    """对外返回主连接的轻量 cursor（共享 VIEW）；调用方 close() 不影响主连接复用。"""
+    return _master_duck().cursor()
+
+
+_TRADING_DATES_CACHE: dict = {"key": None, "dates": None}
+
+
 def trading_dates() -> list[str]:
+    c = _master_duck()
+    if _TRADING_DATES_CACHE["key"] == _DUCK_CACHE["key"] and _TRADING_DATES_CACHE["dates"] is not None:
+        return _TRADING_DATES_CACHE["dates"]
     with LOCK:
-        c = _duck()
-        try:
-            return [r[0] for r in c.execute(
-                "SELECT DISTINCT strftime(dt,'%Y-%m-%d') FROM daily_bw_view ORDER BY dt"
-            ).fetchall()]
-        finally:
-            c.close()
+        dates = [r[0] for r in c.execute(
+            "SELECT DISTINCT strftime(dt,'%Y-%m-%d') FROM daily_bw_view ORDER BY dt"
+        ).fetchall()]
+    _TRADING_DATES_CACHE.update({"key": _DUCK_CACHE["key"], "dates": dates})
+    return dates
 
 
 def next_trade_date(dt: str) -> str | None:
@@ -163,32 +188,26 @@ def prev_trade_date(dt: str) -> str | None:
 
 def close_price(symbol: str, dt: str) -> float | None:
     with LOCK:
-        c = _duck()
-        try:
-            r = c.execute(
-                "SELECT close FROM daily_fw_view WHERE symbol=? AND dt=CAST(? AS DATE)",
-                [symbol, dt],
-            ).fetchone()
-            return float(r[0]) if r and r[0] is not None else None
-        finally:
-            c.close()
+        c = _master_duck()
+        r = c.execute(
+            "SELECT close FROM daily_fw_view WHERE symbol=? AND dt=CAST(? AS DATE)",
+            [symbol, dt],
+        ).fetchone()
+        return float(r[0]) if r and r[0] is not None else None
 
 
 def _close_map(symbols: set[str], start: str, end: str) -> dict[tuple[str, str], float]:
     if not symbols or start > end:
         return {}
     with LOCK:
-        c = _duck()
-        try:
-            vals = ",".join("?" for _ in symbols)
-            rows = c.execute(
-                f"SELECT symbol, strftime(dt,'%Y-%m-%d'), close FROM daily_fw_view "
-                f"WHERE symbol IN ({vals}) AND dt BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
-                list(symbols) + [start, end],
-            ).fetchall()
-            return {(r[0], r[1]): float(r[2]) for r in rows if r[2] is not None}
-        finally:
-            c.close()
+        c = _master_duck()
+        vals = ",".join("?" for _ in symbols)
+        rows = c.execute(
+            f"SELECT symbol, strftime(dt,'%Y-%m-%d'), close FROM daily_fw_view "
+            f"WHERE symbol IN ({vals}) AND dt BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)",
+            list(symbols) + [start, end],
+        ).fetchall()
+        return {(r[0], r[1]): float(r[2]) for r in rows if r[2] is not None}
 
 
 # ---------- 档案 ----------
@@ -595,6 +614,63 @@ def daily_series(pid: str) -> list[dict]:
 
 
 # ---------- 条件股池 ----------
+_STOCKS_BY6_CACHE: dict = {"key": None, "data": None}
+_DAY_FHSL_CACHE: dict = {"key": None, "cap": 24, "data": {}}
+_LHB_DAY_CACHE: dict = {"key": None, "cap": 24, "data": {}}
+
+
+def _lhb_day_rows(dt: str):
+    """按日缓存龙虎榜行，避免每次切换股池重复扫 39MB lhb.parquet。"""
+    c = _master_duck()
+    cache = _LHB_DAY_CACHE
+    if cache["key"] != _DUCK_CACHE["key"]:
+        cache["data"].clear()
+        cache["key"] = _DUCK_CACHE["key"]
+    key = str(dt)[:10]
+    if key in cache["data"]:
+        return cache["data"][key]
+    out = c.execute(
+        "SELECT code, name, chg, net, buy_seats, sell_seats FROM lhb_view WHERE day=CAST(? AS DATE)",
+        [key],
+    ).fetchall()
+    if len(cache["data"]) >= cache["cap"]:
+        cache["data"].pop(next(iter(cache["data"])))
+    cache["data"][key] = out
+    return out
+
+
+def _stocks_by6() -> dict[str, tuple[str, str]]:
+    """六位代码 → (完整symbol, 名称) 一次加载，替代逐条 LIKE 查询。"""
+    c = _master_duck()
+    if _STOCKS_BY6_CACHE["key"] == _DUCK_CACHE["key"] and _STOCKS_BY6_CACHE["data"] is not None:
+        return _STOCKS_BY6_CACHE["data"]
+    rows_ = c.execute("SELECT symbol, name FROM stocks_view").fetchall()
+    out = {}
+    for sym, name in rows_:
+        out.setdefault(str(sym).split(".")[0], (sym, name))
+    _STOCKS_BY6_CACHE.update({"key": _DUCK_CACHE["key"], "data": out})
+    return out
+
+
+def _day_fhsl(dt: str) -> dict[str, float | None]:
+    """某交易日全市场换手率一次加载并按日缓存，供各股池模式复用。"""
+    c = _master_duck()
+    cache = _DAY_FHSL_CACHE
+    if cache["key"] != _DUCK_CACHE["key"]:
+        cache["data"].clear()
+        cache["key"] = _DUCK_CACHE["key"]
+    key = str(dt)[:10]
+    if key in cache["data"]:
+        return cache["data"][key]
+    out = {r[0]: r[1] for r in c.execute(
+        "SELECT symbol, fhsl FROM daily_bw_view WHERE dt=CAST(? AS DATE)", [key]
+    ).fetchall()}
+    if len(cache["data"]) >= cache["cap"]:
+        cache["data"].pop(next(iter(cache["data"])))
+    cache["data"][key] = out
+    return out
+
+
 def filter_pool(dt: str, mode: str, profile_id: str | None = None) -> list[dict]:
     mode = str(mode or "all")
     with LOCK:
@@ -630,91 +706,79 @@ def filter_pool(dt: str, mode: str, profile_id: str | None = None) -> list[dict]
                 if 0 <= delta <= CLEARED_KEEP_DAYS:
                     recs.append({"symbol": sym, "name": rec.get("name", ""),
                                  "cleared": True, "cleared_date": rec.get("cleared_date")})
+            by6 = _stocks_by6()
+            fhsl = _day_fhsl(dt)
             out = []
-            c = _duck()
-            try:
-                for it in recs:
-                    row = c.execute(
-                        "SELECT s.name, b.fhsl FROM stocks_view s "
-                        "LEFT JOIN daily_bw_view b ON b.symbol = s.symbol AND b.dt = CAST(? AS DATE) "
-                        "WHERE s.symbol = ? LIMIT 1",
-                        [dt, it["symbol"]],
-                    ).fetchone()
-                    name = it.get("name") or (str(row[0]) if row and row[0] else it["symbol"])
-                    out.append({
-                        "symbol": it["symbol"], "name": name,
-                        "fhsl": row[1] if row else None,
-                        "cleared": bool(it["cleared"]),
-                        "cleared_date": it["cleared_date"],
-                        "reason": "已清仓" if it["cleared"] else "持仓",
-                    })
-            finally:
-                c.close()
+            for it in recs:
+                meta = by6.get(str(it["symbol"]).split(".")[0])
+                stock_name = meta[1] if meta else None
+                name = it.get("name") or (str(stock_name) if stock_name else it["symbol"])
+                out.append({
+                    "symbol": it["symbol"], "name": name,
+                    "fhsl": fhsl.get(it["symbol"]),
+                    "cleared": bool(it["cleared"]),
+                    "cleared_date": it["cleared_date"],
+                    "reason": "已清仓" if it["cleared"] else "持仓",
+                })
             return out
-        c = _duck()
-        try:
-            if mode == "all":
-                # 当日全部主板股票：只读口径，去掉 limitup 的 max20_gt50 过滤。
-                rows_ = c.execute(
-                    "SELECT b.symbol, s.name, b.fhsl FROM daily_bw_view b "
-                    "LEFT JOIN stocks_view s ON s.symbol=b.symbol "
-                    "WHERE b.dt=CAST(? AS DATE) "
-                    "ORDER BY b.fhsl DESC NULLS LAST, b.symbol",
-                    [dt],
-                ).fetchall()
-                return [{"symbol": r[0], "name": r[1], "fhsl": r[2], "reason": "当日全部"} for r in rows_]
-            if mode in ("lhb", "yz"):
-                rows_ = c.execute(
-                    "SELECT code, name, chg, net, buy_seats, sell_seats FROM lhb_view WHERE day=CAST(? AS DATE)",
-                    [dt],
-                ).fetchall()
-                out = []
-                seen = set()
-                for r in rows_:
-                    code = str(r[0] or "")
-                    if not code or code in seen:
-                        continue
-                    if mode == "yz":
-                        hit = False
-                        for col in (r[4], r[5]):
-                            try:
-                                seats = json.loads(col or "[]")
-                            except Exception:
-                                seats = []
-                            if any(int(s.get("yz") or 0) == 1 or str(s.get("g") or "").strip() for s in seats):
-                                hit = True
-                                break
-                        if not hit:
-                            continue
-                    # 只保留 stocks/daily 口径内的主板股票；同代码多条龙虎榜记录只留一条。
-                    # 代码→完整 symbol 与名称/换手率统一从主表取，杜绝无后缀代码与重复条目。
-                    meta = c.execute(
-                        "SELECT s.symbol, s.name, b.fhsl FROM stocks_view s "
-                        "LEFT JOIN daily_bw_view b ON b.symbol = s.symbol AND b.dt = CAST(? AS DATE) "
-                        "WHERE s.symbol LIKE ? LIMIT 1",
-                        [dt, code + ".%"],
-                    ).fetchone()
-                    if not meta:
-                        continue
-                    seen.add(code)
-                    sym_name = str(meta[1] or "")
-                    if not sym_name or sym_name == str(meta[0]) or sym_name == code:
-                        sym_name = str(r[1] or sym_name or meta[0])
-                    out.append({
-                        "symbol": meta[0], "symbol6": code,
-                        "name": sym_name, "chg": r[2], "net": r[3],
-                        "fhsl": meta[2], "reason": "游资榜" if mode == "yz" else "龙虎榜",
-                    })
+        c = _master_duck()
+        if mode == "all":
+            # 当日全部主板股票：只读口径，去掉 limitup 的 max20_gt50 过滤。
+            rows_ = c.execute(
+                "SELECT b.symbol, s.name, b.fhsl FROM daily_bw_view b "
+                "LEFT JOIN stocks_view s ON s.symbol=b.symbol "
+                "WHERE b.dt=CAST(? AS DATE) "
+                "ORDER BY b.fhsl DESC NULLS LAST, b.symbol",
+                [dt],
+            ).fetchall()
+            return [{"symbol": r[0], "name": r[1], "fhsl": r[2], "reason": "当日全部"} for r in rows_]
+        if mode in ("lhb", "yz"):
+            rows_ = _lhb_day_rows(dt)
+            seen = set()
+            cand = []
+            for r in rows_:
+                code = str(r[0] or "")
+                if not code or code in seen:
+                    continue
                 if mode == "yz":
-                    # 仅游资榜按净买入额（元）降序；NULL 最后，稳定排序保留同值原顺序。
-                    out.sort(key=lambda x: (x["net"] is None, -(x["net"] or 0)))
-                return out
-            if mode == "limitup":
-                rows_ = c.execute(
-                    "SELECT symbol, name, fhsl FROM daily_bw_view WHERE dt=CAST(? AS DATE) AND max20_gt50 ORDER BY fhsl DESC NULLS LAST",
-                    [dt],
-                ).fetchall()
-                return [{"symbol": r[0], "name": r[1], "fhsl": r[2], "reason": "涨停/强势"} for r in rows_]
-            raise ValueError("未知筛选模式")
-        finally:
-            c.close()
+                    hit = False
+                    for col in (r[4], r[5]):
+                        try:
+                            seats = json.loads(col or "[]")
+                        except Exception:
+                            seats = []
+                        if any(int(s.get("yz") or 0) == 1 or str(s.get("g") or "").strip() for s in seats):
+                            hit = True
+                            break
+                    if not hit:
+                        continue
+                cand.append(r)
+                seen.add(code)
+            # 批量取代码→完整symbol/名称与当日换手率，替代每条记录一次 LIKE + JOIN 全表扫描。
+            by6 = _stocks_by6()
+            fhsl = _day_fhsl(dt)
+            out = []
+            for r in cand:
+                code = str(r[0])
+                meta = by6.get(code)
+                if not meta:
+                    continue
+                sym_name = str(meta[1] or "")
+                if not sym_name or sym_name == str(meta[0]) or sym_name == code:
+                    sym_name = str(r[1] or sym_name or meta[0])
+                out.append({
+                    "symbol": meta[0], "symbol6": code,
+                    "name": sym_name, "chg": r[2], "net": r[3],
+                    "fhsl": fhsl.get(meta[0]), "reason": "游资榜" if mode == "yz" else "龙虎榜",
+                })
+            if mode == "yz":
+                # 仅游资榜按净买入额（元）降序；NULL 最后，稳定排序保留同值原顺序。
+                out.sort(key=lambda x: (x["net"] is None, -(x["net"] or 0)))
+            return out
+        if mode == "limitup":
+            rows_ = c.execute(
+                "SELECT symbol, name, fhsl FROM daily_bw_view WHERE dt=CAST(? AS DATE) AND max20_gt50 ORDER BY fhsl DESC NULLS LAST",
+                [dt],
+            ).fetchall()
+            return [{"symbol": r[0], "name": r[1], "fhsl": r[2], "reason": "涨停/强势"} for r in rows_]
+        raise ValueError("未知筛选模式")

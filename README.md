@@ -304,6 +304,26 @@ python app.py
 - **② 按显示模式配置股池默认宽度**：`web/settings.js` 模块③在「股票池默认展示」下为四种模式（both/name/code/collapsed）各加一个默认宽度输入（84–600px、留空=自动测量），持久化 `gfx_pool_widths_v1`（`{both,name,code,collapsed}` 每模式独立、互不串扰），`emit()` 在 `gfx-settingschange` detail 带 `poolWidths`（展台/模拟看板 relay 进 iframe）；`web/detail.html::measurePoolWidth(mode)` 优先读 `GSettings.getPoolWidth(mode)`、未配置才按内容自动测量，设置变更时清 `poolUserWidth` 拖动覆盖让新默认宽立即生效并保持。
 - 验证：`node --check`（settings.js + detail 内联脚本）=0，`py_compile`/`verify_round42/40/39/9/35/36/46` 全 PASS；浏览器会话 `gfx-r47-2d5f67d14d11` 实测：默认股池与单股态 600519.SH 两页 MA5/10/20/60/120/250 名称与数值颜色逐一等于主图 `maSeries[n].options().color`（#fff3a0/#f5c542/#ff9e64/#60a5fa/#34d399/#f472b6），主图颜色未变；四模式设 300/180/140/95 后切模式 pool 宽逐一对应、刷新后保持、展台 iframe 同源读到 both=320 且 pool 宽 320px；拖动覆盖 420 后改设置清覆盖并应用 320；清空 both 回退自动 250px 且其他模式不变。测试后 localStorage 已清空。详见 `GFX-VERIFY-r47`。
 
+## 第55轮（展台日期记忆 / K线还原按钮 / 已保存自然语言选股条件）
+
+- 改动文件：`web/settings.js`、`web/detail.html`、`web/showcase.html`、`web/simulator.html`；`app.py`、`sim_trade.py`、`filter_engine.py`、`data/*` 及 K 线聚合/OHLC/均线/分位数/复权/副图/「今」等 marker/龙虎榜/游资标注零改动。
+- ① 展台日期记忆：`showcase.html` 以 `gfx_showcase_date_v1` 持久化最后查看日期（`?dt=` 优先，否则缓存日期，最后 `date_max`），`pagehide` 保存；`detail.html` 展台态首屏与 `gotoDate()` 同步写回。实测 `gotoDate('2026-11-18')` 后返回首页再进入、刷新 `/showcase` 均保持 2026-11-18。
+- ② K 线还原按钮：`detail.html` header `.controls` 增 `#kline-reset`「还原」，`resetKlineView()` 把所有 Panel 的主图/双副图右价格轴恢复 `autoScale:true` + `scaleMargins{top:.08,bottom:.08}`、`timeScale` 恢复 `rightOffset:6,barSpacing:6` 并调 `reapplyKlineWindow()` 恢复默认可视窗口；不改数据口径与 marker。实测展台 iframe、普通 detail、两股对比双 Panel、模拟训练 iframe：鼠标拖纵轴造成 `autoScale:false` 后点击均恢复 `true` 与默认窗口，`今`/`龙` marker 与 23 黄龙标保持不变，console 零错误。
+- ③ 已保存自然语言选股条件：`settings.js` 新增共享 `GSavedFilters`（`gfx_saved_filters_v1`，去重、上限 30，保存 `{id,query,plan,explain}`，供展台与模拟训练同源 iframe 共享）；展台条件选股弹窗与模拟训练条件选股弹窗在 AI 成功后显示「＋」，点击即保存并在弹窗与股池上方渲染条件 chip；点击 chip 或刷新恢复后只 `POST /api/sim/filter/run`（传当前日期）不调用 `/api/sim/filter/plan`，日期选择器/模拟下一交易日变动后按新日期重筛。已修复模拟 iframe 保存栏首载渲染时序（`frameReady` 先置位 + `applyFilter` 兜底）。
+- 验证（浏览器会话 `gfx-r55-bbde1f8492a4`，临时 mock AI 网关 18383 模拟自然语言计划，测完已恢复并关闭）：展台保存/直接点击/日期 11-18→11-17 重筛（首股 002905.SZ 与直调 `/api/sim/filter/run` 一致）/刷新自动恢复/删除条件回退默认池；模拟训练保存/点击 chip/下一交易日 11-18→11-19 重筛（30 只列表与直调接口逐项一致）/刷新恢复 chip，全程除首次 AI 解析外零额外 `/plan` 调用；`py_compile`、`node --check`（settings.js + 五页内联脚本）、`verify_round2/9/35/36/39/40/42/46/51/53/54` 全 PASS。详见 `GFX-VERIFY-r55`。
+- 剩余风险：已保存计划依赖后端 `daily_bw_view` 白名单字段，若自然语言解析产出的字段被后续版本移除需重新保存；模拟训练页刷新后需重新点 chip 才会切回条件选股模式（既有模式未持久化，非本次要求）。
+
+## 第54轮（全站性能与交互流畅度优化，业务口径零改动）
+
+- 修改文件：`app.py`、`sim_trade.py`、`web/detail.html`；新增 `bench_round54.py`、`verify_round54.py`、`artifacts/perf_before.json`、`artifacts/perf_after.json`。`build_data.py`、`filter_engine.py`、`web/settings.js`、`web/simulator.html`、`web/showcase.html`、`data/*` 零改动。
+- 性能基线（`bench_round54.py before 3`，重启 8765 后 13 端点×3 重复中位数）：TOTAL 21.766s；慢请求 build_status 7.254s、stock_week_bw 5.036s、sim_pool 3.129s、stock_month_bw 1.451s、stock_day_bw 0.940s、stock_day_fw 0.857s、lhb_meta 0.483s、search 0.093s、limitup 0.085s。前端卡顿：detail 加载期即同步计算 2663 bar 筹码（200~330ms 长任务）、每次 setData/resize 全量重绘、切周期/复权重复拉取与序列化 ~1.5MB `/api/stock`。
+- 关键改动（后端）：`app.py` 单股数据包缓存 `_symbol_bundle()` 与最终 JSON 响应缓存 `_STOCK_RESP_CACHE`（按连接身份失效，重建清空）；目录扫描 `_SCAN_CACHE`（3s TTL、refresh 强制）、`_LATEST_DAY_CACHE`、`_LHB_META_CACHE`；`_CATALOG_INDEX()` O(1) 代码/名称检索；`_LIMITUP_CACHE` 6窗口合并单 SQL；`_lhb_index()`/`_mainline_index()` 查找表。`sim_trade.py` `_DUCK_CACHE` 复用内存主连接与 5 个 VIEW，`_duck()` 改为 `cursor()` 兼容调用方 close（修 `verify_round39` 回归）；`_TRADING_DATES_CACHE`、`_STOCKS_BY6_CACHE`、`_DAY_FHSL_CACHE`、`_LHB_DAY_CACHE` 批量元数据替代逐条 LIKE+JOIN 与重复 lhb 扫描。
+- 关键改动（前端）：`web/detail.html` `computeChips` 改懒计算（首屏 `chipData=null`，仅切到筹码 tab/实际绘制时算）、3 次遍历合为 2 次并复用 Float32Array；图表 resize 走 rAF 节流；未改动 `setMarkers`/OHLC/均线/复权/龙虎榜/游资/「今」逻辑。
+- 优化前后（13 端点中位数总和 21.766s → 1.190s，18.3×）：build_status 7.254→0.099s、sim_pool 3.129→0.032s、stock_week_bw 5.036→0.033s、stock_day_bw 0.940→0.028s、stock_day_fw 0.857→0.013s、stock_month_bw 1.451→0.032s、lhb_meta 0.483→0.037s、lhb_day 0.030→0.025s、search 0.093→0.015s、limitup 0.085→0.008s、mainline_day 0.044→0.018s。冷启动首次聚合仍在（week 首算 9.02s、lhb 索引 3.84s），后续请求复用缓存。
+- 浏览器实测（会话 `gfx-r54-after-2d5f67d14d11`）：detail DCL 308→207ms、`/api/stock` 894→61ms、筹码首次计算 75ms（加载期 0ms）、切 week/backward 与 month/forward 与 day/backward 后「今」marker 分别 2026-12-18/2026-12-18/2026-12-16、longtasks 峰值 330→132ms、reload DCL 72ms、home/analysis 与详情页内设置面板加载及 console 零错误。
+- 验证：`py_compile`、`node --check`；`verify_round2/9/35/36/39/40/42/46/51/53` 全 PASS；`verify_round54.py` 以 git HEAD 基线逐端点对比 46 例 diff=0、filter_pool 4 个兼容模式一致、`computeChips` Node 逐值一致。详见 `GFX-VERIFY-r54`。
+- 剩余风险：周/月 `rank()` 浮点并列偶发 DuckDB 并行之和尾差（HEAD 原有）；`filter_pool` limitup 模式两版均因 `daily_bw.parquet` 无 `name` 列报错（既有问题，未在本次范围）；大响应冷启动仍受 `JSONResponse` 序列化耗时约束。
+
 ## 第53轮（周/月副图 5日均换手率改5周期滚动均值）
 
 - 改动文件：`app.py`（仅 `api_stock` 周/月分支 secondary 的 `fhsl_ma5`）；`sim_trade.py`、`filter_engine.py`、`web/*` 及数据/聚合/日线口径/OHLC/均线/分位数/复权设置/其他 marker 零改动。

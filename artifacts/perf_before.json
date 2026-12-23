@@ -1,0 +1,152 @@
+{
+  "meta": {
+    "first": 0.7608,
+    "median": 0.3894,
+    "min": 0.0181,
+    "bytes": 1508
+  },
+  "counts": {
+    "first": 0.1642,
+    "median": 0.1367,
+    "min": 0.1093,
+    "bytes": 76739
+  },
+  "trade_dates": {
+    "first": 0.1639,
+    "median": 0.1428,
+    "min": 0.1217,
+    "bytes": 34620
+  },
+  "stocks": {
+    "first": 0.288,
+    "median": 0.1918,
+    "min": 0.0956,
+    "bytes": 290678
+  },
+  "search": {
+    "first": 0.1092,
+    "median": 0.0933,
+    "min": 0.0775,
+    "bytes": 404
+  },
+  "stock_info": {
+    "first": 0.0481,
+    "median": 0.0615,
+    "min": 0.0481,
+    "bytes": 66
+  },
+  "day_hits": {
+    "first": 0.0864,
+    "median": 0.0636,
+    "min": 0.0408,
+    "bytes": 2
+  },
+  "similar": {
+    "first": 0.0548,
+    "median": 0.0471,
+    "min": 0.0393,
+    "bytes": 2
+  },
+  "watchlist_pool": {
+    "first": 0.0506,
+    "median": 0.0478,
+    "min": 0.045,
+    "bytes": 180
+  },
+  "sim_pool": {
+    "first": 3.2884,
+    "median": 3.1289,
+    "min": 2.9694,
+    "bytes": 5863
+  },
+  "build_status": {
+    "first": 9.0316,
+    "median": 7.2542,
+    "min": 5.4767,
+    "bytes": 118
+  },
+  "lhb_meta": {
+    "first": 0.338,
+    "median": 0.4835,
+    "min": 0.338,
+    "bytes": 156
+  },
+  "lhb_day": {
+    "first": 0.0227,
+    "median": 0.0304,
+    "min": 0.0227,
+    "bytes": 641
+  },
+  "lhb_days": {
+    "first": 0.0422,
+    "median": 0.0346,
+    "min": 0.0271,
+    "bytes": 57
+  },
+  "lhb_stock": {
+    "first": 0.0377,
+    "median": 0.0274,
+    "min": 0.0172,
+    "bytes": 52
+  },
+  "mainline_meta": {
+    "first": 0.0519,
+    "median": 0.0514,
+    "min": 0.0509,
+    "bytes": 164
+  },
+  "mainline_day": {
+    "first": 0.048,
+    "median": 0.044,
+    "min": 0.0401,
+    "bytes": 209
+  },
+  "limitup": {
+    "first": 0.0827,
+    "median": 0.0851,
+    "min": 0.0827,
+    "bytes": 82
+  },
+  "limitups": {
+    "first": 0.1208,
+    "median": 0.0942,
+    "min": 0.0677,
+    "bytes": 93
+  },
+  "stock_day_bw": {
+    "first": 0.8898,
+    "median": 0.9403,
+    "min": 0.8898,
+    "bytes": 1449514
+  },
+  "stock_day_fw": {
+    "first": 0.8984,
+    "median": 0.8569,
+    "min": 0.8153,
+    "bytes": 1446007
+  },
+  "stock_week_bw": {
+    "first": 9.4773,
+    "median": 5.0356,
+    "min": 0.594,
+    "bytes": 492495
+  },
+  "stock_week_fw": {
+    "first": 0.5285,
+    "median": 0.6132,
+    "min": 0.5285,
+    "bytes": 492007
+  },
+  "stock_month_bw": {
+    "first": 2.4154,
+    "median": 1.4506,
+    "min": 0.4859,
+    "bytes": 266436
+  },
+  "stock_month_fw": {
+    "first": 0.4343,
+    "median": 0.4621,
+    "min": 0.4343,
+    "bytes": 266368
+  }
+}

@@ -21,6 +21,21 @@
   .sc-ok{background:var(--accent,#33b5ff);color:#05121f}
   .sc-cancel{background:transparent;color:var(--txt);border:1px solid var(--line)!important}
   .sc-msg{font-size:11px;color:var(--dim,#8aa4bd);margin-right:auto}
+  .sc-save-line{display:none;align-items:center;gap:8px;margin-top:8px}
+  .sc-save-line.show{display:flex}
+  .sc-add{width:24px;height:24px;border:1px solid var(--accent,#33b5ff);border-radius:5px;background:transparent;
+    color:var(--accent,#33b5ff);font-size:16px;line-height:1;cursor:pointer;padding:0}
+  .sc-add:hover{background:color-mix(in srgb,var(--accent,#33b5ff) 18%,transparent)}
+  .sc-save-hint{font-size:11px;color:var(--dim,#8aa4bd)}
+  .sc-saved{margin-top:10px;border-top:1px solid var(--line,#24405a);padding-top:8px;max-height:150px;overflow:auto}
+  .sc-saved-title{font-size:11px;color:var(--dim,#8aa4bd);margin-bottom:6px}
+  .sc-saved-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .sc-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:11px;padding:3px 6px;
+    border:1px solid var(--line,#24405a);border-radius:5px;background:var(--select-bg,var(--panel));color:var(--txt)}
+  .sc-chip:hover{border-color:var(--accent,#33b5ff);color:var(--accent,#33b5ff)}
+  .sc-chip .txt{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  .sc-chip .del{border:0;background:transparent;color:var(--dim,#8aa4bd);cursor:pointer;padding:0 2px;font-size:12px;line-height:1}
+  .sc-chip .del:hover{color:#ff6b6b}
 </style>
 </head>
 <body>
@@ -30,6 +45,14 @@
   <div class="sc-dialog">
     <h2>条件选股</h2>
     <textarea id="sc-filter-query" placeholder="用自然语言描述选股条件，例如：换手率大于 10% 且收盘价高于 20 元"></textarea>
+    <div class="sc-save-line" id="sc-save-line">
+      <button type="button" class="sc-add" id="sc-save-btn" title="添加此自然语言条件至条件选股">＋</button>
+      <span class="sc-save-hint">添加至条件选股（下次按当前日期一键重筛，不再调用 AI）</span>
+    </div>
+    <div class="sc-saved" id="sc-saved-box">
+      <div class="sc-saved-title">已保存条件（点击直接按当前日期筛选）</div>
+      <div class="sc-saved-chips" id="sc-saved-list"></div>
+    </div>
     <div class="sc-actions">
       <span class="sc-msg" id="sc-filter-msg"></span>
       <button class="sc-cancel" id="sc-filter-cancel">取消</button>
@@ -45,8 +68,18 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const frame = $('sc-frame');
+  const DATE_KEY = 'gfx_showcase_date_v1';
+  const MODE_KEY = 'gfx_showcase_mode_v1';
+  const FILTER_ID_KEY = 'gfx_showcase_filter_id_v1';
   let currentMode = 'all';
+  let activeFilterId = '';
+  let lastAiResult = null;
   let seq = 0;
+  function lsGet(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k,v){ try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k){ try { localStorage.removeItem(k); } catch (e) {} }
+  function saveDateForLeave(){ const d = currentDt(); if (d) lsSet(DATE_KEY, d); }
+  window.addEventListener('pagehide', saveDateForLeave);
 
   async function fetchJson(url, options) {
     const r = await fetch(url, options);
@@ -63,7 +96,9 @@
       if (d) return d;
     } catch (e) {}
     const d = frameEval('D');
-    return d ? String(d) : '';
+    const val = d ? String(d) : '';
+    if (val) lsSet(DATE_KEY, val);
+    return val;
   }
   function frameReady() {
     return frameEval('typeof leftPanel') === 'object' && !!frameEval('document.getElementById("pool-list")');
@@ -75,14 +110,27 @@
   }
   const LABEL = { all: '全部', watchlist: '自选股', lhb: '当日龙虎榜', yz: '当日游资榜', filter: '条件选股' };
 
-  async function applyFilter(mode, overrideList, overrideLabel) {
+  async function applyFilter(mode, overrideList, overrideLabel, savedPlan, savedId) {
     currentMode = mode;
+    if (savedId) activeFilterId = savedId;
+    else if (mode !== 'filter') activeFilterId = '';
+    lsSet(MODE_KEY, currentMode);
+    if (activeFilterId) lsSet(FILTER_ID_KEY, activeFilterId);
+    else lsDel(FILTER_ID_KEY);
     const n = (seq = (seq || 0) + 1);
     const dt = currentDt();
     let list = overrideList || null;
     try {
       if (!list) {
-        if (mode === 'watchlist') {
+        if (savedPlan) {
+          // 已保存条件：直接以当前 dt 重跑只读结构化查询，绝不调用 AI /plan
+          const run = await fetchJson('/api/sim/filter/run', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plan: savedPlan, dt: dt })
+          });
+          list = run.list || [];
+          if (!overrideLabel) overrideLabel = '条件选股' + (run.explain ? ' · ' + run.explain : '');
+        } else if (mode === 'watchlist') {
           const codes = watchSymbols();
           list = codes.length
             ? await fetchJson('/api/watchlist/pool?dt=' + encodeURIComponent(dt) + '&symbols=' + encodeURIComponent(codes.join(',')))
@@ -120,7 +168,11 @@
       style.textContent = '.sc-filters{display:flex;gap:6px;margin:4px 0 8px;flex-wrap:wrap}' +
         '.sc-filters button{font-size:10px;padding:3px 8px;border:1px solid var(--line);border-radius:5px;' +
         'background:var(--select-bg);color:var(--dim);cursor:pointer}' +
-        '.sc-filters button:hover,.sc-filters button.active{border-color:var(--accent);color:var(--accent)}';
+        '.sc-filters button:hover,.sc-filters button.active{border-color:var(--accent);color:var(--accent)}' +
+        '.sc-saved-bar{display:flex;gap:6px;margin:0 0 8px;flex-wrap:wrap}' +
+        '.sc-saved-bar:empty{display:none}' +
+        '.sc-saved-bar .sc-chip{font-size:10px;padding:2px 6px}' +
+        '.sc-saved-bar .sc-chip .txt{max-width:160px}';
       doc.head.appendChild(style);
       const bar = doc.createElement('div');
       bar.className = 'sc-filters'; bar.id = 'sc-filters';
@@ -131,15 +183,25 @@
           b.onclick = () => m === 'filter' ? openFilter() : applyFilter(m);
           bar.appendChild(b);
         });
+      const savedBar = doc.createElement('div');
+      savedBar.className = 'sc-saved-bar'; savedBar.id = 'sc-saved-bar';
       const pool = doc.getElementById('pool');
       const head = pool && pool.querySelector('.pool-head');
-      if (head) head.after(bar);
-      else if (pool) pool.insertBefore(bar, pool.firstChild);
+      if (head) { head.after(bar); bar.after(savedBar); }
+      else if (pool) { pool.insertBefore(bar, pool.firstChild); bar.after(savedBar); }
     }
-    // 等 detail 的 leftPanel 初始化完成后再注入股池，避免与首屏 loadPool 竞态。
+    renderSaved();
+    // 切日期会重载 iframe：从持久化恢复当前模式与选中条件，确保新日期按已保存计划重筛，
+    // 不退回「全部」也不再次调用 AI。
+    currentMode = lsGet(MODE_KEY) || 'all';
+    activeFilterId = lsGet(FILTER_ID_KEY) || '';
     let tries = 0;
     (function waitPanel() {
-      if (frameReady() || tries++ > 30) applyFilter(currentMode);
+      if (frameReady() || tries++ > 30) {
+        if (currentMode === 'filter' && activeFilterId && window.GSavedFilters && GSavedFilters.get(activeFilterId)) {
+          runSavedFilter(activeFilterId);
+        } else applyFilter(currentMode);
+      }
       else setTimeout(waitPanel, 150);
     })();
   }
@@ -148,9 +210,47 @@
   function openFilter() {
     $('sc-filter-modal').classList.add('show');
     showFilterMessage('');
+    $('sc-save-line').classList.toggle('show', !!lastAiResult);
+    renderSaved();
     $('sc-filter-query').focus();
   }
   function closeFilter() { $('sc-filter-modal').classList.remove('show'); }
+  function makeChip(entry) {
+    const chip = document.createElement('span'); chip.className = 'sc-chip';
+    const txt = document.createElement('span'); txt.className = 'txt';
+    txt.textContent = entry.query; txt.title = entry.query + (entry.explain ? ' · ' + entry.explain : '');
+    txt.onclick = () => runSavedFilter(entry.id);
+    const del = document.createElement('button'); del.type = 'button'; del.className = 'del';
+    del.textContent = '×'; del.title = '删除此条件';
+    del.onclick = e => { e.stopPropagation(); if (window.GSavedFilters) GSavedFilters.remove(entry.id); renderSaved(); };
+    chip.append(txt, del);
+    return chip;
+  }
+  function renderSaved() {
+    const items = window.GSavedFilters ? GSavedFilters.all() : [];
+    [$('sc-saved-list'), frameDoc() && frameDoc().getElementById('sc-saved-bar')].forEach(box => {
+      if (!box) return;
+      box.innerHTML = '';
+      items.forEach(entry => box.appendChild(makeChip(entry)));
+    });
+  }
+  function saveLastAiResult() {
+    if (!lastAiResult || !window.GSavedFilters) return;
+    const entry = GSavedFilters.add(lastAiResult.query, lastAiResult.plan, lastAiResult.explain);
+    if (entry) {
+      activeFilterId = entry.id;
+      lsSet(FILTER_ID_KEY, entry.id);
+      showFilterMessage('已添加至条件选股');
+      renderSaved();
+    }
+  }
+  async function runSavedFilter(id) {
+    const entry = window.GSavedFilters && GSavedFilters.get(id);
+    if (!entry) { showFilterMessage('未找到该选股条件'); return; }
+    closeFilter();
+    activeFilterId = id;
+    await applyFilter('filter', null, '条件选股 · ' + (entry.explain || entry.query), entry.plan, id);
+  }
   async function submitFilter() {
     const q = ($('sc-filter-query').value || '').trim();
     if (!q) { showFilterMessage('请输入自然语言筛选条件'); return; }
@@ -167,6 +267,9 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ plan: plan.plan, dt: dt })
       });
+      lastAiResult = { query: q, plan: plan.plan, explain: run.explain || '' };
+      activeFilterId = ''; lsDel(FILTER_ID_KEY);
+      $('sc-save-line').classList.add('show');
       closeFilter();
       await applyFilter('filter', run.list, '条件选股' + (run.explain ? ' · ' + run.explain : ''));
     } catch (e) {
@@ -195,12 +298,18 @@
 
   $('sc-filter-cancel').onclick = closeFilter;
   $('sc-filter-ok').onclick = submitFilter;
+  $('sc-save-btn').onclick = saveLastAiResult;
+  renderSaved();
   frame.addEventListener('load', injectBar);
   (async function boot() {
+    const urlDt = new URLSearchParams(location.search).get('dt') || '';
+    let dt = urlDt || lsGet(DATE_KEY);
     try {
       const m = await fetchJson('/api/meta');
-      frame.src = '/detail?dt=' + encodeURIComponent(m.date_max || '') + '&embed=showcase';
-    } catch (e) { frame.src = '/detail?embed=showcase'; }
+      dt = dt || m.date_max || '';
+    } catch (e) {}
+    if (dt) lsSet(DATE_KEY, dt);
+    frame.src = '/detail?dt=' + encodeURIComponent(dt) + '&embed=showcase';
   })();
 })();
 </script>

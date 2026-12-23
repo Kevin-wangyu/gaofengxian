@@ -361,6 +361,14 @@
     <h3 style="margin:0 0 10px;font-size:15px;color:var(--cyan,#22d3ee)">条件选股</h3>
     <div style="font-size:11px;color:var(--dim,#5b7fa6);margin-bottom:8px">输入自然语言条件，例如：当日自由换手率大于 10 且命中强势信号</div>
     <textarea id="filter-query" rows="4" placeholder="自然语言筛选条件…" style="width:100%;box-sizing:border-box;background:var(--select-bg,#0b2140);color:var(--txt,#d7e9ff);border:1px solid var(--line,#123356);border-radius:6px;padding:8px;font-size:12px;resize:vertical"></textarea>
+    <div id="filter-save-line" style="display:none;align-items:center;gap:8px;margin-top:8px">
+      <button type="button" id="filter-save-btn" title="添加此自然语言条件至条件选股" style="width:24px;height:24px;padding:0;border:1px solid var(--accent,#22d3ee);border-radius:5px;background:transparent;color:var(--accent,#22d3ee);font-size:16px;line-height:1;cursor:pointer">＋</button>
+      <span style="font-size:11px;color:var(--dim,#5b7fa6)">添加至条件选股（下次按当前日期一键重筛，不再调用 AI）</span>
+    </div>
+    <div id="filter-saved-box" style="margin-top:10px;border-top:1px solid var(--line,#123356);padding-top:8px;max-height:150px;overflow:auto">
+      <div style="font-size:11px;color:var(--dim,#5b7fa6);margin-bottom:6px">已保存条件（点击直接按当前日期筛选）</div>
+      <div id="filter-saved-list" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    </div>
     <div id="filter-msg" style="min-height:18px;margin:8px 0;font-size:11px;color:#ff8a8a;white-space:pre-wrap"></div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
       <button id="filter-cancel" style="font-size:12px;padding:5px 14px;border:1px solid var(--line,#123356);border-radius:5px;background:transparent;color:var(--dim,#5b7fa6);cursor:pointer">取消</button>
@@ -377,6 +385,7 @@ const Sim = {
   profileId: qs.get('profile') || '', dt: qs.get('dt') || '', mode: qs.get('mode') || 'lhb', state: null,
   current: null, side: 'buy', feeRate: 0, frameReady: false, dashCharts: [], series: [], filterPlan: null,
   chartTab: 'profit', chartRange: {preset:'all', start:'', end:''}, _fwPriceCache: null, _codeEditing: false,
+  lastAiResult: null,
   async api(path, opts){ const r = await fetch(path, opts); const j = await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.message||j.detail||('请求失败 '+r.status)); return j; },
   async post(path, body){ return this.api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); },
 
@@ -455,7 +464,15 @@ const Sim = {
     style.textContent = `#compare-toggle{display:none!important}.anchor-pill input[type=date]{pointer-events:none;opacity:.75}
       .sim-filters{display:flex;gap:6px;margin:4px 0 8px;flex-wrap:wrap}
       .sim-filters button{font-size:10px;padding:3px 8px;border:1px solid var(--line);border-radius:5px;background:var(--select-bg);color:var(--dim);cursor:pointer}
-      .sim-filters button:hover,.sim-filters button.active{border-color:var(--accent);color:var(--accent)}`;
+      .sim-filters button:hover,.sim-filters button.active{border-color:var(--accent);color:var(--accent)}
+      .sim-saved-bar{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+      .sim-saved-bar:empty{display:none}
+      .sf-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:10px;padding:2px 6px;
+        border:1px solid var(--line);border-radius:5px;background:var(--select-bg);color:var(--dim);cursor:pointer}
+      .sf-chip:hover{border-color:var(--accent);color:var(--accent)}
+      .sf-chip .txt{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sf-chip .del{border:0;background:transparent;color:var(--dim);cursor:pointer;padding:0 2px;font-size:11px;line-height:1}
+      .sf-chip .del:hover{color:#ff6b6b}`;
     doc.head.appendChild(style);
     const back = doc.querySelector('header a');
     if(back){ back.textContent='← 返回开始页面'; back.href='javascript:void(0)';
@@ -475,10 +492,12 @@ const Sim = {
         const b=doc.createElement('button'); b.textContent=t; b.dataset.mode=m;
         b.onclick=()=>m==='filter'?parent.Sim.openFilterDialog():parent.Sim.applyFilter(m); bar.appendChild(b);
       });
+      const savedBar = doc.createElement('div'); savedBar.className='sim-saved-bar'; savedBar.id='sim-saved-bar';
       const head = pool.querySelector('.pool-head');
-      if(head) head.after(bar); else pool.insertBefore(bar,pool.firstChild);
+      if(head){ head.after(bar); bar.after(savedBar); } else { pool.insertBefore(bar,pool.firstChild); bar.after(savedBar); }
     }
     this.frameReady = true;
+    this.renderSavedFilters();
     setTimeout(()=>{ this.applyFilter(this.mode||'lhb'); this.refresh(); this.renderTradePanel(); },400);
   },
   watchSymbols(){
@@ -498,6 +517,8 @@ const Sim = {
     } else list = await this.api(`/api/sim/pool?dt=${encodeURIComponent(this.dt)}&mode=${encodeURIComponent(mode)}&profile_id=${encodeURIComponent(this.profileId)}`);
     if(seq!==this.filterSeq) return;
     const doc=this.frameDoc(); if(!doc) return;
+    if(!doc.getElementById('sim-filters')){ this.onFrameLoad(); return; }
+    this.renderSavedFilters();
     doc.querySelectorAll('#sim-filters button').forEach(b=>b.classList.toggle('active',b.dataset.mode===mode));
     const label=overrideLabel || ({holdings:'持仓股',watchlist:'自选股',lhb:'当日龙虎榜',yz:'当日游资榜',limitup:'当日强势',filter:'条件选股'}[mode]||mode);
     // 持仓股与自选股池禁止“当日总龙头”置顶补票，保证池内只显示用户预期的股票。
@@ -512,9 +533,43 @@ const Sim = {
   },
   openFilterDialog(){
     const m=$('filter-modal'); if(!m) return;
-    $('filter-msg').textContent=''; m.classList.remove('hidden'); $('filter-query').focus();
+    $('filter-msg').textContent=''; $('filter-save-line').style.display=this.lastAiResult?'flex':'none';
+    this.renderSavedFilters();
+    m.classList.remove('hidden'); $('filter-query').focus();
   },
   closeFilterDialog(){ const m=$('filter-modal'); if(m) m.classList.add('hidden'); },
+  renderSavedFilters(){
+    const items=window.GSavedFilters?GSavedFilters.all():[];
+    const makeChip=entry=>{
+      const chip=document.createElement('span'); chip.className='sf-chip';
+      const txt=document.createElement('span'); txt.className='txt';
+      txt.textContent=entry.query; txt.title=entry.query+(entry.explain?' · '+entry.explain:'');
+      txt.onclick=()=>this.runSavedFilter(entry.id);
+      const del=document.createElement('button'); del.type='button'; del.className='del'; del.textContent='×'; del.title='删除此条件';
+      del.onclick=e=>{ e.stopPropagation(); if(window.GSavedFilters) GSavedFilters.remove(entry.id); this.renderSavedFilters(); };
+      chip.append(txt,del); return chip;
+    };
+    const boxes=[$('filter-saved-list'), this.frameReady&&this.frameDoc?this.frameDoc().getElementById('sim-saved-bar'):null];
+    boxes.forEach(box=>{ if(!box) return; box.innerHTML=''; items.forEach(e=>box.appendChild(makeChip(e))); });
+  },
+  saveLastFilter(){
+    if(!this.lastAiResult||!window.GSavedFilters) return;
+    const entry=GSavedFilters.add(this.lastAiResult.query,this.lastAiResult.plan,this.lastAiResult.explain);
+    if(entry){ $('filter-msg').textContent='已添加至条件选股'; this.renderSavedFilters(); }
+  },
+  async runSavedFilter(id){
+    const entry=window.GSavedFilters&&GSavedFilters.get(id);
+    if(!entry){ this.toast('未找到该选股条件'); return; }
+    this.closeFilterDialog();
+    this.filterPlan=entry.plan;
+    const label='条件选股 · '+(entry.explain||entry.query);
+    try {
+      // 一键重筛：只执行已保存的结构化计划，绝不调用 AI /plan
+      const run=await this.post('/api/sim/filter/run',{plan:entry.plan,dt:this.dt});
+      await this.applyFilter('filter',run.list,label);
+      this.toast(`条件选股完成：${run.count} 只`);
+    } catch(e){ $('filter-msg').textContent=e.message||'条件选股失败'; }
+  },
   async submitFilterDialog(){
     const q=$('filter-query').value.trim();
     if(!q){ $('filter-msg').textContent='请输入自然语言筛选条件'; return; }
@@ -524,9 +579,12 @@ const Sim = {
       if(!p.ok) throw new Error(p.message||'条件解析失败');
       const run=await this.post('/api/sim/filter/run',{plan:p.plan,dt:this.dt});
       this.filterPlan=p.plan;
+      this.lastAiResult={query:q,plan:p.plan,explain:run.explain||''};
+      $('filter-save-line').style.display='flex';
       const label='条件选股'+(run.explain?' · '+run.explain:'');
       this.closeFilterDialog();
       await this.applyFilter('filter',run.list,label);
+      this.renderSavedFilters();
       this.toast(`条件选股完成：${run.count} 只`);
     } catch(e){ $('filter-msg').textContent=e.message||'条件选股失败'; }
     finally { btn.disabled=false; }
@@ -1048,6 +1106,7 @@ $('init-form').onsubmit=e=>Sim.submitNew(e);
 $('btn-dashboard').onclick=()=>Sim.openDashboard();
 $('filter-ok').onclick=()=>Sim.submitFilterDialog();
 $('filter-cancel').onclick=()=>Sim.closeFilterDialog();
+$('filter-save-btn').onclick=()=>Sim.saveLastFilter();
 $('filter-query').onkeydown=e=>{ if(e.key==='Escape') Sim.closeFilterDialog(); };
 $('filter-modal').onclick=e=>{ if(e.target===$('filter-modal')) Sim.closeFilterDialog(); };
 $('positions-orb').onclick=()=>Sim.togglePositionsPanel();
