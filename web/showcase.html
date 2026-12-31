@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A股主板展台</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/settings.css">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg,#07111f);color:var(--txt,#dbeafe);font-family:inherit}
+  #sc-frame{width:100%;height:100%;border:0;display:block}
+  .sc-modal{display:none;position:fixed;inset:0;z-index:90;background:#000a;align-items:center;justify-content:center}
+  .sc-modal.show{display:flex}
+  .sc-dialog{width:min(520px,92vw);background:var(--panel,#0d1b2a);border:1px solid var(--accent,#33b5ff);
+    border-radius:12px;padding:18px 20px;box-shadow:0 18px 60px #000c}
+  .sc-dialog h2{margin:0 0 10px;font-size:16px;color:var(--accent,#33b5ff)}
+  .sc-dialog textarea{width:95%;min-height:90px;resize:vertical;background:var(--select-bg,var(--panel));
+    color:var(--txt);border:1px solid var(--line,#24405a);border-radius:6px;padding:9px;font-size:13px}
+  .sc-actions{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:10px}
+  .sc-actions button{border:0;border-radius:6px;padding:7px 14px;font-size:12px;cursor:pointer}
+  .sc-ok{background:var(--accent,#33b5ff);color:#05121f}
+  .sc-formula{background:transparent;color:var(--accent,#33b5ff);border:1px solid var(--accent,#33b5ff)!important}
+  .sc-cancel{background:transparent;color:var(--txt);border:1px solid var(--line)!important}
+  .sc-msg{font-size:11px;color:var(--dim,#8aa4bd);margin-right:auto}
+  .sc-save-line{display:none;align-items:center;gap:8px;margin-top:8px}
+  .sc-save-line.show{display:flex}
+  .sc-name{flex:1;min-width:0;box-sizing:border-box;background:var(--select-bg,var(--panel));color:var(--txt);
+    border:1px solid var(--line,#24405a);border-radius:6px;padding:6px 9px;font-size:12px}
+  .sc-add{white-space:nowrap;border:1px solid var(--accent,#33b5ff);border-radius:5px;background:transparent;
+    color:var(--accent,#33b5ff);font-size:12px;line-height:1;cursor:pointer;padding:6px 12px}
+  .sc-add:hover{background:color-mix(in srgb,var(--accent,#33b5ff) 18%,transparent)}
+  .sc-saved{margin-top:10px;border-top:1px solid var(--line,#24405a);padding-top:8px;max-height:150px;overflow:auto}
+  .sc-saved-title{font-size:11px;color:var(--dim,#8aa4bd);margin-bottom:6px}
+  .sc-saved-chips{display:flex;flex-wrap:wrap;gap:6px}
+  /* 第64轮：保存的条件按钮样式与「模拟交易训练」(.sf-chip) 完全一致 */
+  .sf-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:10px;padding:2px 6px;
+    border:1px solid var(--line);border-radius:5px;background:var(--select-bg);color:var(--dim);cursor:pointer}
+  .sf-chip:hover{border-color:var(--accent);color:var(--accent)}
+  .sf-chip .txt{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sf-chip .edit,.sf-chip .del{border:0;background:transparent;color:var(--dim);cursor:pointer;padding:0 2px;font-size:11px;line-height:1}
+  .sf-chip .edit:hover{color:var(--accent)}
+  .sf-chip .del:hover{color:#ff6b6b}
+</style>
+</head>
+<body>
+<iframe id="sc-frame" title="A股主板展台"></iframe>
+
+<div class="sc-modal" id="sc-filter-modal">
+  <div class="sc-dialog">
+    <h2>条件选股</h2>
+    <textarea id="sc-filter-query" placeholder="用自然语言描述选股条件（AI选股），或直接填写/编辑数据库查询公式（公式选股，无需 AI）"></textarea>
+    <div class="sc-save-line" id="sc-save-line">
+      <input class="sc-name" id="sc-filter-name" type="text" maxlength="40" placeholder="请输入条件名称（必填）">
+      <button type="button" class="sc-add" id="sc-save-btn" title="输入名称后保存此条件">保存条件</button>
+    </div>
+    <div class="sc-saved" id="sc-saved-box">
+      <div class="sc-saved-title">已保存条件（点击直接按当前日期筛选）</div>
+      <div class="sc-saved-chips" id="sc-saved-list"></div>
+    </div>
+    <div class="sc-actions">
+      <span class="sc-msg" id="sc-filter-msg"></span>
+      <button class="sc-cancel" id="sc-filter-cancel">取消</button>
+      <button class="sc-ok" id="sc-filter-ok">AI选股</button>
+      <button class="sc-formula" id="sc-formula-ok">公式选股</button>
+    </div>
+  </div>
+</div>
+
+<script src="/theme.js"></script>
+<script src="/settings.js?v=62"></script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const frame = $('sc-frame');
+  const DATE_KEY = 'gfx_showcase_date_v1';
+  const MODE_KEY = 'gfx_showcase_mode_v1';
+  const FILTER_ID_KEY = 'gfx_showcase_filter_id_v1';
+  let currentMode = 'all';
+  let activeFilterId = '';
+  let lastAiResult = null;
+  let editingFilterId = '';
+  let seq = 0;
+  function lsGet(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function lsSet(k,v){ try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k){ try { localStorage.removeItem(k); } catch (e) {} }
+  function saveDateForLeave(){ const d = currentDt(); if (d) lsSet(DATE_KEY, d); }
+  window.addEventListener('pagehide', saveDateForLeave);
+
+  async function fetchJson(url, options) {
+    const r = await fetch(url, options);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.message || ('请求失败：HTTP ' + r.status));
+    return j;
+  }
+  function frameDoc() { try { return frame.contentDocument; } catch (e) { return null; } }
+  function frameEval(expr) { try { return frame.contentWindow.eval(expr); } catch (e) { return null; } }
+  function currentDt() {
+    try {
+      const u = new URL(frame.contentWindow.location.href);
+      const d = u.searchParams.get('dt');
+      if (d) return d;
+    } catch (e) {}
+    const d = frameEval('D');
+    const val = d ? String(d) : '';
+    if (val) lsSet(DATE_KEY, val);
+    return val;
+  }
+  function frameReady() {
+    return frameEval('typeof leftPanel') === 'object' && !!frameEval('document.getElementById("pool-list")');
+  }
+  function watchSymbols() {
+    try {
+      return JSON.parse(localStorage.getItem('gfx_watchlist_v1') || '[]').filter(x => typeof x === 'string');
+    } catch (e) { return []; }
+  }
+  const LABEL = { all: '全部', watchlist: '自选股', lhb: '当日龙虎榜', yz: '当日游资榜', filter: '条件选股' };
+
+  async function applyFilter(mode, overrideList, overrideLabel, savedPlan, savedId) {
+    currentMode = mode;
+    if (savedId) activeFilterId = savedId;
+    else if (mode !== 'filter') activeFilterId = '';
+    lsSet(MODE_KEY, currentMode);
+    if (activeFilterId) lsSet(FILTER_ID_KEY, activeFilterId);
+    else lsDel(FILTER_ID_KEY);
+    const n = (seq = (seq || 0) + 1);
+    const dt = currentDt();
+    let list = overrideList || null;
+    try {
+      if (!list) {
+        if (savedPlan) {
+          // 已保存条件：直接以当前 dt 重跑只读结构化查询，绝不调用 AI /plan
+          const run = await fetchJson('/api/sim/filter/run', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plan: savedPlan, dt: dt })
+          });
+          list = run.list || [];
+          if (!overrideLabel) overrideLabel = '条件选股';
+        } else if (mode === 'watchlist') {
+          const codes = watchSymbols();
+          list = codes.length
+            ? await fetchJson('/api/watchlist/pool?dt=' + encodeURIComponent(dt) + '&symbols=' + encodeURIComponent(codes.join(',')))
+            : [];
+        } else {
+          list = await fetchJson('/api/sim/pool?dt=' + encodeURIComponent(dt) + '&mode=' + encodeURIComponent(mode));
+        }
+      }
+    } catch (e) {
+      showFilterMessage(e.message || '股池加载失败');
+      return;
+    }
+    if (n !== seq) return;
+    const doc = frameDoc(); if (!doc) return;
+    doc.querySelectorAll('#sc-filters button').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    const label = overrideLabel || LABEL[mode] || mode;
+    const title = '展台股池（' + list.length + '）· ' + label;
+    const first = list.length ? JSON.stringify(list[0].symbol) : null;
+    // 展台态 detail.html 跳过 loadPool()，lhbDayCodes 不会加载；注入股池前显式加载当日龙虎榜代码，
+    // 复用 detail.html 既有 renderPool 的带圈龙字判断（showLhb && lhbDayCodes 命中），其他界面不受影响。
+    const js = '(async()=>{leftPanel.pinLeader=false;leftPanel.pool=' + JSON.stringify(list) + ';' +
+      'await leftPanel.loadLhbDay();' +
+      'leftPanel.renderPool(null,' + JSON.stringify(title) + ');' +
+      (first ? 'await leftPanel.loadStock(' + first + ');' +
+        'if(typeof rightPanel!=="undefined"&&rightPanel&&document.getElementById("panel-right").style.display!=="none"){rightPanel.refreshSimilar(' + first + ');}'
+        : 'leftPanel.clearChart();') +
+      '})()';
+    try { await frameEval(js); } catch (e) {}
+  }
+
+  function injectBar() {
+    const doc = frameDoc(); if (!doc) return;
+    if (!doc.getElementById('sc-filters')) {
+      const style = doc.createElement('style');
+      style.textContent = '.sc-filters{display:flex;gap:6px;margin:6px 10px 8px;flex-wrap:wrap}' +
+        '.sc-filters button{font-size:10px;padding:3px 8px;border:1px solid var(--line);border-radius:5px;' +
+        'background:var(--select-bg);color:var(--dim);cursor:pointer}' +
+        '.sc-filters button:hover,.sc-filters button.active{border-color:var(--accent);color:var(--accent)}' +
+        '.sc-saved-bar{display:flex;gap:6px;flex-wrap:wrap;margin:0 10px 8px}' +
+        '.sc-saved-bar:empty{display:none}' +
+        '.sf-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:10px;padding:2px 6px;' +
+        'border:1px solid var(--line);border-radius:5px;background:var(--select-bg);color:var(--dim);cursor:pointer}' +
+        '.sf-chip:hover{border-color:var(--accent);color:var(--accent)}' +
+        '.sf-chip .txt{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        '.sf-chip .edit,.sf-chip .del{border:0;background:transparent;color:var(--dim);cursor:pointer;padding:0 2px;font-size:11px;line-height:1}' +
+        '.sf-chip .edit:hover{color:var(--accent)}' +
+        '.sf-chip .del:hover{color:#ff6b6b}';
+      doc.head.appendChild(style);
+      const bar = doc.createElement('div');
+      bar.className = 'sc-filters'; bar.id = 'sc-filters';
+      [['all', '全部'], ['watchlist', '自选股'], ['lhb', '当日龙虎榜'], ['yz', '当日游资榜'], ['filter', '条件选股']]
+        .forEach(([m, t]) => {
+          const b = doc.createElement('button');
+          b.textContent = t; b.dataset.mode = m;
+          b.onclick = () => m === 'filter' ? openFilter() : applyFilter(m);
+          bar.appendChild(b);
+        });
+      const savedBar = doc.createElement('div');
+      savedBar.className = 'sc-saved-bar'; savedBar.id = 'sc-saved-bar';
+      const pool = doc.getElementById('pool');
+      const head = pool && pool.querySelector('.pool-head');
+      if (head) { head.after(bar); bar.after(savedBar); }
+      else if (pool) { pool.insertBefore(bar, pool.firstChild); bar.after(savedBar); }
+    }
+    renderSaved();
+    // 切日期会重载 iframe：从持久化恢复当前模式与选中条件，确保新日期按已保存计划重筛，
+    // 不退回「全部」也不再次调用 AI。
+    currentMode = lsGet(MODE_KEY) || 'all';
+    activeFilterId = lsGet(FILTER_ID_KEY) || '';
+    let tries = 0;
+    (function waitPanel() {
+      if (frameReady() || tries++ > 30) {
+        if (currentMode === 'filter' && activeFilterId && window.GSavedFilters && GSavedFilters.get(activeFilterId)) {
+          runSavedFilter(activeFilterId);
+        } else applyFilter(currentMode);
+      }
+      else setTimeout(waitPanel, 150);
+    })();
+  }
+
+  function showFilterMessage(text) { $('sc-filter-msg').textContent = text || ''; }
+  function openFilter() {
+    editingFilterId = '';
+    $('sc-filter-query').readOnly = false;
+    $('sc-filter-modal').classList.add('show');
+    showFilterMessage('');
+    $('sc-save-line').classList.toggle('show', !!lastAiResult);
+    renderSaved();
+    $('sc-filter-query').focus();
+  }
+  function closeFilter() {
+    $('sc-filter-modal').classList.remove('show');
+    editingFilterId = '';
+    $('sc-filter-query').readOnly = false;
+  }
+  // 第66/67轮：✎ 由 GSavedFilters.makeRenameEditor 内联改名升级为条件选股框内的
+  // 「AI分析后的具体数据库查询公式 + 可编辑保存名称」；
+  // 第67轮公式可直接编辑，点「保存条件」同步更新原条目公式/计划/名称，不新增重复项。
+  async function openEditFilter(entry) {
+    if (!entry || !window.GSavedFilters) return;
+    editingFilterId = entry.id;
+    $('sc-filter-modal').classList.add('show');
+    $('sc-filter-query').value = '';
+    $('sc-filter-query').readOnly = false;
+    $('sc-filter-name').value = entry.name;
+    $('sc-save-line').classList.add('show');
+    showFilterMessage('正在读取该条件的数据库查询公式…');
+    try {
+      const formula = await GSavedFilters.ensureFormula(entry, currentDt());
+      if (editingFilterId !== entry.id) return;
+      $('sc-filter-query').value = formula;
+      showFilterMessage('编辑条件：' + entry.name + '（可直接修改公式与名称，点「保存条件」同步更新）');
+      $('sc-filter-name').focus();
+      $('sc-filter-name').select();
+    } catch (e) {
+      showFilterMessage('公式读取失败：' + (e.message || '未知错误'));
+    }
+  }
+  function updatePoolLabel(name) {
+    const doc = frameDoc(); if (!doc) return;
+    const title = doc.getElementById('pool-title'); if (!title) return;
+    const n = Number(frameEval('leftPanel&&Array.isArray(leftPanel.pool)?leftPanel.pool.length:0')) || 0;
+    title.textContent = '展台股池（' + n + '）· ' + name;
+  }
+  function makeChip(entry) {
+    const chip = document.createElement('span'); chip.className = 'sf-chip';
+    const txt = document.createElement('span'); txt.className = 'txt';
+    txt.textContent = entry.name; txt.title = entry.name;
+    txt.onclick = () => runSavedFilter(entry.id);
+    const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'edit';
+    edit.textContent = '✎'; edit.title = '编辑条件公式与名称';
+    edit.onclick = e => { e.stopPropagation(); openEditFilter(entry); };
+    const del = document.createElement('button'); del.type = 'button'; del.className = 'del';
+    del.textContent = '×'; del.title = '删除此条件';
+    del.onclick = e => {
+      e.stopPropagation();
+      if (editingFilterId === entry.id) editingFilterId = '';
+      if (window.GSavedFilters) GSavedFilters.remove(entry.id);
+      renderSaved();
+    };
+    chip.append(txt, edit, del);
+    return chip;
+  }
+  function renderSaved() {
+    const items = window.GSavedFilters ? GSavedFilters.all() : [];
+    [$('sc-saved-list'), frameDoc() && frameDoc().getElementById('sc-saved-bar')].forEach(box => {
+      if (!box) return;
+      box.innerHTML = '';
+      items.forEach(entry => box.appendChild(makeChip(entry)));
+    });
+  }
+  async function saveLastAiResult() {
+    if (!window.GSavedFilters) return;
+    const name = ($('sc-filter-name').value || '').trim();
+    if (!name) { showFilterMessage('请输入条件名称后再保存'); $('sc-filter-name').focus(); return; }
+    if (editingFilterId) {
+      const formula = ($('sc-filter-query').value || '').trim();
+      let parsed;
+      try {
+        parsed = await fetchJson('/api/sim/filter/formula/run', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ formula: formula, dryRun: true })
+        });
+      } catch (e) { showFilterMessage('公式校验失败：' + (e.message || '未知错误')); return; }
+      const patched = GSavedFilters.patch(editingFilterId, { formula: parsed.formula, plan: parsed.plan });
+      const updated = patched ? GSavedFilters.rename(editingFilterId, name) : null;
+      if (!updated) { showFilterMessage('保存失败，请刷新页面后重试'); return; }
+      $('sc-filter-query').value = updated.formula || '';
+      $('sc-filter-name').value = '';
+      $('sc-filter-query').readOnly = false;
+      editingFilterId = '';
+      if (activeFilterId === updated.id) updatePoolLabel(updated.name);
+      showFilterMessage('条件已更新：' + updated.name + '（公式与名称均已保存）');
+      renderSaved();
+      return;
+    }
+    if (!lastAiResult) return;
+    const entry = GSavedFilters.add(name, lastAiResult.query, lastAiResult.plan,
+      lastAiResult.explain, lastAiResult.formula);
+    if (entry && entry.name) {
+      $('sc-filter-name').value = '';
+      activeFilterId = entry.id;
+      lsSet(FILTER_ID_KEY, entry.id);
+      showFilterMessage('已保存条件：' + entry.name);
+      updatePoolLabel(entry.name);
+      renderSaved();
+    } else {
+      showFilterMessage('保存失败，请刷新页面后重试');
+    }
+  }
+  async function runSavedFilter(id) {
+    const entry = window.GSavedFilters && GSavedFilters.get(id);
+    if (!entry) { showFilterMessage('未找到该选股条件'); return; }
+    closeFilter();
+    activeFilterId = id;
+    await applyFilter('filter', null, entry.name, entry.plan, id);
+  }
+  // 第67轮：不经过 AI 语义分析，直接按可编辑的具体数据库查询公式筛选
+  async function submitFormula() {
+    const q = ($('sc-filter-query').value || '').trim();
+    if (!q) { showFilterMessage('请输入数据库查询公式'); return; }
+    const btn = $('sc-formula-ok'); btn.disabled = true;
+    showFilterMessage('正在执行查询公式…');
+    try {
+      const run = await fetchJson('/api/sim/filter/formula/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ formula: q })
+      });
+      const editId = editingFilterId;
+      lastAiResult = { query: q, plan: run.plan, explain: run.explain || '', formula: run.formula };
+      $('sc-filter-query').value = run.formula;
+      $('sc-filter-name').value = editId ? ($('sc-filter-name').value || '') : '';
+      $('sc-save-line').classList.add('show');
+      activeFilterId = editId || '';
+      if (editId) lsSet(FILTER_ID_KEY, editId); else lsDel(FILTER_ID_KEY);
+      if (editId) { $('sc-filter-modal').classList.remove('show'); $('sc-filter-query').readOnly = false; }
+      else closeFilter();
+      await applyFilter('filter', run.list, editId ? (GSavedFilters.get(editId) || {}).name || '条件选股' : '条件选股', null, editId || null);
+    } catch (e) {
+      showFilterMessage(e.message || '公式选股失败');
+    } finally { btn.disabled = false; }
+  }
+  async function submitFilter() {
+    const q = ($('sc-filter-query').value || '').trim();
+    if (!q) { showFilterMessage('请输入自然语言筛选条件'); return; }
+    const btn = $('sc-filter-ok'); btn.disabled = true;
+    showFilterMessage('正在通过 AI 语义分析条件…');
+    try {
+      const dt = currentDt();
+      const plan = await fetchJson('/api/sim/filter/plan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q, dt: dt })
+      });
+      if (!plan.ok) throw new Error(plan.message || '条件解析失败');
+      const run = await fetchJson('/api/sim/filter/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: plan.plan, dt: dt })
+      });
+      lastAiResult = { query: q, plan: plan.plan, explain: run.explain || '',
+        formula: plan.formula || run.formula || '' };
+      editingFilterId = '';
+      $('sc-filter-query').readOnly = false;
+      activeFilterId = ''; lsDel(FILTER_ID_KEY);
+      $('sc-filter-name').value = '';
+      $('sc-save-line').classList.add('show');
+      closeFilter();
+      await applyFilter('filter', run.list, '条件选股');
+    } catch (e) {
+      showFilterMessage(e.message || '条件选股失败');
+    } finally { btn.disabled = false; }
+  }
+
+  // 全局设置即时生效：外壳的设置弹窗/主题切换事件转发到 detail iframe。
+  // detail.html 在自身 window 上监听 gfx-themechange / gfx-settingschange 并重绘各面板；
+  // 展台里设置由父页面渲染（settings.js 在 iframe 内 early-return），不转发就永远收不到。
+  function relayThemeToFrame() {
+    const fw = frame.contentWindow;
+    if (!fw || !fw.GFXTheme || !fw.CustomEvent) return;
+    try {
+      const detail = fw.GFXTheme.apply();
+      fw.dispatchEvent(new fw.CustomEvent('gfx-themechange', { detail }));
+    } catch (e) {}
+  }
+  function relaySettingsToFrame(detail) {
+    const fw = frame.contentWindow;
+    if (!fw || !fw.CustomEvent) return;
+    try { fw.dispatchEvent(new fw.CustomEvent('gfx-settingschange', { detail })); } catch (e) {}
+  }
+  window.addEventListener('gfx-themechange', relayThemeToFrame);
+  window.addEventListener('gfx-settingschange', e => relaySettingsToFrame(e.detail));
+
+  $('sc-filter-cancel').onclick = closeFilter;
+  $('sc-filter-ok').onclick = submitFilter;
+  $('sc-formula-ok').onclick = submitFormula;
+  $('sc-save-btn').onclick = saveLastAiResult;
+  renderSaved();
+  frame.addEventListener('load', injectBar);
+  (async function boot() {
+    const urlDt = new URLSearchParams(location.search).get('dt') || '';
+    let dt = urlDt || lsGet(DATE_KEY);
+    try {
+      const m = await fetchJson('/api/meta');
+      dt = dt || m.date_max || '';
+    } catch (e) {}
+    if (dt) lsSet(DATE_KEY, dt);
+    frame.src = '/detail?dt=' + encodeURIComponent(dt) + '&embed=showcase';
+  })();
+})();
+</script>
+</body>
+</html>
