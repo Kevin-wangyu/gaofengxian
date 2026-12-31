@@ -260,6 +260,10 @@
   .sub-set { width:19px; height:19px; line-height:1; padding:0; font-size:12px; cursor:pointer;
     color:var(--txt); background:var(--select-bg); border:1px solid var(--line); border-radius:3px; }
   .sub-set:hover { border-color:var(--accent); color:var(--accent); }
+  .sub-act { width:19px; height:19px; line-height:1; padding:0; font-size:11px; cursor:pointer;
+    color:var(--txt); background:var(--select-bg); border:1px solid var(--line); border-radius:3px; }
+  .sub-edit:hover { border-color:var(--accent); color:var(--accent); }
+  .sub-del:hover { border-color:#ef5350; color:#ef5350; }
   /* 指标参数弹窗 */
   .ind-modal-mask { position:fixed; inset:0; z-index:1000; background:#0009; display:flex; align-items:center; justify-content:center; }
   .ind-modal { background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:16px 18px; min-width:260px;
@@ -390,6 +394,8 @@
           <div class="turn" id="turn">
             <div class="sub-ctl">
               <button type="button" class="sub-ind" id="sub-ind-turn" title="副图1指标（点击弹窗选择）">换手率 ▾</button>
+              <button type="button" class="sub-act sub-edit" id="sub-edit-turn" title="编辑当前自定义指标" style="display:none">✎</button>
+              <button type="button" class="sub-act sub-del" id="sub-del-turn" title="删除当前自定义指标" style="display:none">✕</button>
               <button type="button" class="sub-set" id="sub-set-turn" title="设置当前指标参数">⚙</button>
             </div>
             <div class="sub-resize" id="sub-resize-turn" title="拖动副图1上边界调整高度（双击复位）"></div>
@@ -397,6 +403,8 @@
           <div class="rank" id="rank">
             <div class="sub-ctl">
               <button type="button" class="sub-ind" id="sub-ind-rank" title="副图2指标（点击弹窗选择）">换手率分位数 ▾</button>
+              <button type="button" class="sub-act sub-edit" id="sub-edit-rank" title="编辑当前自定义指标" style="display:none">✎</button>
+              <button type="button" class="sub-act sub-del" id="sub-del-rank" title="删除当前自定义指标" style="display:none">✕</button>
               <button type="button" class="sub-set" id="sub-set-rank" title="设置当前指标参数">⚙</button>
             </div>
             <div class="sub-resize" id="sub-resize-rank" title="拖动副图2上边界调整高度（双击复位）"></div>
@@ -714,6 +722,15 @@ function loadCustomInds(){
 }
 function saveCustomInds(){ try { localStorage.setItem(CUSTOM_IND_KEY, JSON.stringify(customInds)); } catch(e){} }
 let customInds = loadCustomInds();
+function isCustomKey(k){ return typeof k==='string' && k.indexOf('custom_')===0 && !!customInds[k]; }
+function refreshSubActs(slot, extra){
+  const on=isCustomKey(subInd[slot]);
+  [extra, leftPanel, rightPanel].filter(Boolean).forEach(p=>{
+    const e=p.q('sub-edit-'+slot), d=p.q('sub-del-'+slot);
+    if (e){ e.style.display=on?'':'none'; e.onclick=()=>openAddIndModal(slot, subInd[slot]); }
+    if (d){ d.style.display=on?'':'none'; d.onclick=()=>openDelIndModal(slot, subInd[slot]); }
+  });
+}
 function isIndKey(k){ return IND_CHOICES.includes(k) || !!customInds[k]; }
 function subName(k){ return IND_NAMES[k] || (customInds[k] && customInds[k].name) || k; }
 function indEnv(p, b, s){
@@ -1836,6 +1853,7 @@ class Panel {
       const sel=this.q('sub-ind-'+slot), btn=this.q('sub-set-'+slot);
       if (sel){ sel.textContent=subName(subInd[slot])+' ▾'; sel.onclick=()=>openSubPopup(slot, sel); }
       if (btn) btn.onclick=()=>openIndParamModal(subInd[slot]);
+      refreshSubActs(slot, this);
     });
   }
 
@@ -2919,6 +2937,7 @@ function applySubChoice(slot, key){
     const b=p.q('sub-ind-'+slot); if (b) b.textContent=subName(key)+' ▾';
     p.setSubIndicator(slot, key);
   });
+  refreshSubActs(slot);
 }
 function openSubPopup(slot, anchor){
   const mask=document.createElement('div'); mask.className='ind-modal-mask';
@@ -2940,17 +2959,19 @@ function openSubPopup(slot, anchor){
     };
   });
 }
-function openAddIndModal(slot){
+function openAddIndModal(slot, editKey){
+  const edit = editKey && isCustomKey(editKey) ? customInds[editKey] : null;
+  const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const mask=document.createElement('div'); mask.className='ind-modal-mask';
   const box=document.createElement('div'); box.className='ind-modal wide';
   const paramHtml=CUSTOM_PARAM_META.map(([k,label])=>'<code>'+k+'</code>=['+label+']').join(' ');
-  box.innerHTML='<h4>添加指标（自定义公式）</h4>'
-    + '<div class="row"><label for="ai-name">指标名称</label><input id="ai-name" type="text" placeholder="如：筹码发散差" maxlength="24"></div>'
-    + '<div class="row"><label for="ai-cond" title="可选；不成立的日子不画点">条件公式</label><input id="ai-cond" type="text" placeholder="可选，如 c70 < 18 and c90 < 25"></div>'
-    + '<div class="row"><label for="ai-plot" title="必填；用于显示数值">画图公式</label><input id="ai-plot" type="text" placeholder="必填，如 (c90 - c70) / c70 * 100"></div>'
+  box.innerHTML='<h4>'+(edit?'编辑指标（自定义公式）':'添加指标（自定义公式）')+'</h4>'
+    + '<div class="row"><label for="ai-name">指标名称</label><input id="ai-name" type="text" placeholder="如：筹码发散差" maxlength="24" value="'+esc(edit&&edit.name)+'"></div>'
+    + '<div class="row"><label for="ai-cond" title="可选；不成立的日子不画点">条件公式</label><input id="ai-cond" type="text" placeholder="可选，如 c70 < 18 and c90 < 25" value="'+esc(edit&&edit.cond)+'"></div>'
+    + '<div class="row"><label for="ai-plot" title="必填；用于显示数值">画图公式</label><input id="ai-plot" type="text" placeholder="必填，如 (c90 - c70) / c70 * 100" value="'+esc(edit&&edit.plot)+'"></div>'
     + '<div class="row"><label for="ai-type">图形 / 颜色</label>'
-    + '<select id="ai-type" style="padding:3px 6px;background:var(--select-bg);color:var(--txt);border:1px solid var(--line);border-radius:4px"><option value="line">线</option><option value="bar">柱</option></select>'
-    + '<input id="ai-color" type="color" value="#f5c542" style="width:42px;padding:0;border:0;background:none"></div>'
+    + '<select id="ai-type" style="padding:3px 6px;background:var(--select-bg);color:var(--txt);border:1px solid var(--line);border-radius:4px"><option value="line"'+(edit&&edit.type==='line'?' selected':'')+'>线</option><option value="bar"'+(edit&&edit.type==='bar'?' selected':'')+'>柱</option></select>'
+    + '<input id="ai-color" type="color" value="'+esc((edit&&edit.color)||'#f5c542')+'" style="width:42px;padding:0;border:0;background:none"></div>'
     + '<div class="doc"><b>详细说明：</b><br>'
     + '<b>画图公式</b>（用于显示，只需线、柱、颜色）：支持参数名、数字与 <code>+ - * / ( )</code> 加减乘除及括号运算，例如 <code>close - ma5</code>、<code>(c90 - c70) / c70 * 100</code>；'
     + '在「图形/颜色」中选择线或柱并指定颜色。数值无效或条件不成立的日子留空不画点。<br>'
@@ -2971,13 +2992,47 @@ function openAddIndModal(slot){
     if (!plot){ alert('请输入画图公式'); return; }
     try { compileFormula(cond, true); compileFormula(plot, false); }
     catch(err){ alert('公式错误：'+err.message); return; }
-    const key='custom_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,6);
+    const key=edit?editKey:('custom_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,6));
     customInds[key]={ name:name.slice(0,24), cond, plot, type, color };
     saveCustomInds();
     close();
-    applySubChoice(slot, key);
+    if (edit){
+      // 就地更新：已在两副图使用的同名指标同步刷新标签与图形
+      ['turn','rank'].forEach(s2=>{
+        if (subInd[s2]===key){
+          const b=leftPanel.q('sub-ind-'+s2); if (b) b.textContent=subName(key)+' ▾';
+          const br=rightPanel && rightPanel.q('sub-ind-'+s2); if (br) br.textContent=subName(key)+' ▾';
+          panels.forEach(p=>p.setSubIndicator(s2, key));
+        }
+      });
+      refreshSubActs(slot);
+    } else applySubChoice(slot, key);
   };
   box.querySelector('#ai-name').focus();
+}
+
+/* 第91轮：删除自定义指标需二次确认 */
+function openDelIndModal(slot, key){
+  if (!isCustomKey(key)) return;
+  const mask=document.createElement('div'); mask.className='ind-modal-mask';
+  const box=document.createElement('div'); box.className='ind-modal';
+  const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  box.innerHTML='<h4>删除指标</h4>'
+    + '<div style="margin:6px 0 14px">确定删除自定义指标「'+esc(customInds[key].name)+'」？删除后不可恢复。</div>'
+    + '<div class="btns"><button type="button" class="cancel">取消</button><button type="button" class="ok">确定删除</button></div>';
+  mask.appendChild(box); document.body.appendChild(mask);
+  const close=()=>{ if (mask.parentNode) mask.parentNode.removeChild(mask); };
+  box.querySelector('.cancel').onclick=close;
+  mask.onclick=e=>{ if (e.target===mask) close(); };
+  box.querySelector('.ok').onclick=()=>{
+    delete customInds[key]; saveCustomInds(); close();
+    ['turn','rank'].forEach(s2=>{
+      if (subInd[s2]===key){
+        const def=s2==='turn'?'turn':'rank';
+        applySubChoice(s2, def);
+      } else refreshSubActs(s2);
+    });
+  };
 }
 
 function buildMaPanel(){

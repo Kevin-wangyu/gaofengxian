@@ -194,9 +194,12 @@ def _stream_tasks(con):
         lhb_by_code = {k: np.unique(np.array(v, dtype="datetime64[D]")) for k, v in lhb_by_code.items()}
 
         fs_by_sym = {r[0]: r[1] for r in reader.execute("SELECT symbol, free_shares FROM stocks").fetchall()}
-        cur = reader.execute("""
+        # build.duckdb::ua 用 (c, vol)，eltdx 增量 _work.duckdb::ua 用 (close, volume)
+        ua_cols = {r[0] for r in reader.execute("DESCRIBE ua").fetchall()}
+        ua_c = "c" if "c" in ua_cols else "close"
+        cur = reader.execute(f"""
             SELECT b.symbol, b.dt, b.low, b.high, b.close, b.fhsl,
-                   b.rank_n, b.rank_total, u.c, s.free_shares
+                   b.rank_n, b.rank_total, u.{ua_c}, s.free_shares
             FROM bw_final b
             LEFT JOIN ua u ON u.symbol = b.symbol AND u.dt = b.dt
             LEFT JOIN stocks s ON s.symbol = b.symbol

@@ -605,7 +605,7 @@
         const range = dates.length ? `${dates[0]} ~ ${dates[dates.length - 1]}` : '无待补日期';
         planBox.innerHTML = '';
         const info = document.createElement('div');
-        info.textContent = `待补日期：${range}（${dates.length} 日）｜涉及标的：${p.symbol_count} 只｜数据项：${(p.items || []).join('、')}｜预计待补记录：${p.pending_cells}｜跳过已有：${p.skipped_cells}｜基线最新：${p.base_max_date}｜eltdx 最新：${p.eltdx_max_date}`;
+        info.textContent = `待补日期：${range}（${dates.length} 日）${p.refresh_date ? `｜刷新当前最新日期：${p.refresh_date}（按当日收盘重算）` : ''}｜涉及标的：${p.symbol_count} 只｜数据项：${(p.items || []).join('、')}｜预计待补记录：${p.pending_cells}｜跳过已有：${p.skipped_cells}｜基线最新：${p.base_max_date}｜eltdx 最新：${p.eltdx_max_date}`;
         const row = document.createElement('div'); row.className = 'gset-row';
         const ok = document.createElement('button'); ok.className = 'gset-act'; ok.textContent = '确认更新';
         const cancel = document.createElement('button'); cancel.className = 'gset-act'; cancel.textContent = '取消';

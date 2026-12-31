@@ -617,3 +617,23 @@ python app.py
 - 需求与口径：副图下拉改为点击弹窗展示可选指标，末项「＋ 添加指标」；自定义指标支持基于 c70/c90/ma5 等参数的大小比较与公式运算（加减乘除、括号、and/or），画图公式仅需线/柱/颜色；画图公式与参数指标清单放在「添加指标」窗口详细说明里。
 - 改动：`app.py` `/api/stock` 新增 additive `params` 数组（与 `bars` 逐根对齐，含 OHLC/ma5~ma250/ind 全部派生字段与 `rank_pct`）；`web/detail.html` `#sub-ind-turn`/`#sub-ind-rank` 改按钮 + `openSubPopup` 弹窗，`openAddIndModal` 详细说明（画图公式语法、条件公式语法、CUSTOM_PARAM_META 参数表），`compileFormula` 纯 AST 递归下降编译器（无 eval/Function；条件支持比较/and/or/not，画图仅四则运算+括号），自定义指标存 `gfx_custom_inds_v1`、选择存 `gfx_sub_ind_v1`；新增 `verify_round90.py`、`_browser90.py`。
 - 验收：`verify_round90.py` PASS（静态契约、`py_compile`、`node --check`、日/周/月 params 逐根对齐；`_browser90.py` 会话 `gfx90` 6 项：弹窗末项、详细说明、柱+颜色自定义公式 2583 点 0 mismatch、刷新持久化与切换、公式语法校验、线型+ma5 2668 点 0 mismatch）。不破坏现有股票池、设置与副图功能；按用户要求不跑 round75 以后其它回归。
+
+
+## 第91轮（副图自定义指标编辑/删除按钮与二次确认）
+
+- 需求与口径：副图窗口名称后添加编辑/删除按钮；删除需二次确认；只有后续添加的自定义公式指标（如「共性基因-宽松」「短期」）可编辑/删除，内置指标不可；点击编辑弹出指标公式窗口，可修改后就地保存。
+- 改动：`web/detail.html` 两个副图 `.sub-ctl` 在 `#sub-ind-turn`/`#sub-ind-rank` 后新增 `#sub-edit-*`(✎)/`#sub-del-*`(✕) 按钮与 `.sub-act` 样式；`isCustomKey`/`refreshSubActs` 仅当当前指标为 `custom_*` 且存在于 `gfx_custom_inds_v1` 时显示按钮（含首屏初始化与两副图克隆）；`openAddIndModal(slot, editKey)` 支持编辑模式预填名称/条件/画图/图形/颜色并就地更新同一 key（不产生重复项、同步刷新已使用该指标的两副图标题与图形）；`openDelIndModal` 自定义二次确认弹窗（「确定删除自定义指标「X」？删除后不可恢复。」取消/确定删除），确认后删除持久化并回退默认指标。新增 `verify_round91.py`、`_browser91.py`。
+- 验收：`verify_round91.py` PASS（静态契约 + `node --check` + `_browser91.py` 会话 `gfx91` 5 项：内置指标按钮隐藏、两个自定义指标按钮显示且顺序正确、编辑预填+改公式改后立即重绘 2,668 点 0 mismatch 且 key 不变、刷新持久化、取消不删/确定删除并回退默认）。按用户要求不跑 round75 以后其它回归。
+
+
+## 第92轮（eltdx 更新 BinderException 修复 + 当日全市场快照 + 只刷新最新日期）
+
+- 用户反馈：今日 eltdx 更新报 `BinderException('Binder Error: Table "u" does not have a column named "c" ... LINE 3: b.rank_n, b.rank_total, u.c, s.free_shares ^')`；要求按日期一次取回当日全部代码所需数据（而非按 code 逐只查询），且只按日期刷新当前最新日期（收盘后更新会覆盖当日数据，历史日期不回写）。
+- 根因：`filter_fields.py::_stream_tasks()` 在 `ua` 列名上硬编码 `u.c`，而 eltdx 增量工作库 `ua` 列名为 `(close, volume)`，导致 17 列派生字段计算失败。
+- 改动：
+  - `filter_fields.py`：`ua_c = "c" if "c" in ua_cols else "close"`（quantdb 基线列结构不变）。
+  - `eltdx_source.py`：`plan()` 增 `refresh_date`（当 eltdx 最新日期 > 增量库最新日期时，把它加入待更新日期并计入 `pending_cells`）；`fetch_realtime_day()` 用 `realtime_rank(category="沪深A股", count=10000)` 按当日一次返回全市场 OHLC（10s，3402 标的覆盖 3187 只，其余停牌/退市），当日仅更新时无需按 code 拉历史；否则 `fetch_bars(..., workers=4)` 并发拉历史 + 当日快照补齐；`_write_inc*`/`backfill_pool_views` 增 `replace_dates`，写前先删旧行再写，实现只刷新最新日期；`web/settings.js` 探查文案提示「刷新当前最新日期」。
+- 验收：
+  - 端到端 `_apply92.py` 实测成功（无 BinderException）：plan 1.17s、39.2s 并发拉历史、61.0s 当日快照 3187 只、100.3s 载入合并历史+新增 15,936 行、914.8s 派生字段 7,798,525 行、1012.1s 写出 bw/fw/limitup 各 28,682 行、最新日期 2026-12-31；`integrity_check` issues=0；12-25 刷新 3,186 行中有 3,035 行的 close/ma5/c70/c90/free_float_mv 按收盘数据更新。
+  - `verify_round92.py` PASS：静态契约、`py_compile`、`node --check`、eltdx `ua(close)` 流的 `_stream_tasks`+`_symbol_worker` 派生正确（free_float_mv=105.0、limup_m1=1）、`plan()` refresh_date 契约、增量 28,682 行 17 列无 NULL、视图 12-31 全市场 3,193 只无 NULL、`meta.json` 一致。按用户要求不跑 round75 以后其它回归。
+- 说明：全市场 7.8M 行派生字段重算约 14 分钟是既有计算口径（非拉取慢）；后续仅刷新当日时仍需重算全历史滚动窗口。

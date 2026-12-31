@@ -110,15 +110,19 @@ def universe() -> list[tuple[str, str]]:
     return [(s, ("sh" if s.startswith("6") else "sz") + s.split(".")[0]) for s in syms]
 
 
-def fetch_bars(codes: list[str], count: int = 25, log_fn=None) -> dict[str, list[dict]]:
-    """批量拉取 eltdx 不复权日线（与 quantdb daily_unadjusted 同口径）。"""
+def fetch_bars(codes: list[str], count: int = 25, log_fn=None, workers: int = 1) -> dict[str, list[dict]]:
+    """批量拉取 eltdx 不复权日线（与 quantdb daily_unadjusted 同口径）。
+
+    workers>1 时按 100 只分块并发（每线程独立 Client），保持返回顺序确定。
+    """
     import eltdx
 
-    client = eltdx.Client()
-    out: dict[str, list[dict]] = {}
-    try:
-        for i in range(0, len(codes), 100):
-            chunk = codes[i:i + 100]
+    chunks = [codes[i:i + 100] for i in range(0, len(codes), 100)]
+
+    def _one(chunk: list[str]) -> dict[str, list[dict]]:
+        client = eltdx.Client()
+        part: dict[str, list[dict]] = {}
+        try:
             res = client.bars.get(chunk, period="day", adjust="none", count=count, all_pages=False)
             for code, series in res.items():
                 bars = []
@@ -130,11 +134,40 @@ def fetch_bars(codes: list[str], count: int = 25, log_fn=None) -> dict[str, list
                         "volume": float(b.volume_lots) * 100.0,
                         "amount": round(float(b.amount) / 1e4, 2),
                     })
-                out[code] = bars
+                part[code] = bars
+        finally:
+            client.close()
+        return part
+
+    out: dict[str, list[dict]] = {}
+    if workers > 1 and len(chunks) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            parts = list(ex.map(_one, chunks))
+        for part in parts:
+            out.update(part)
             if log_fn:
-                log_fn(f"拉取 eltdx 行情 {min(i + 100, len(codes))}/{len(codes)}")
-    finally:
-        client.close()
+                log_fn(f"拉取 eltdx 行情 {len(out):,}/{len(codes)}（并发 {workers}）")
+    else:
+        client = eltdx.Client()
+        try:
+            for i, chunk in enumerate(chunks):
+                res = client.bars.get(chunk, period="day", adjust="none", count=count, all_pages=False)
+                for code, series in res.items():
+                    bars = []
+                    for b in series.bars:
+                        dt = b.time.date().isoformat() if hasattr(b.time, "date") else str(b.time)[:10]
+                        bars.append({
+                            "dt": dt, "open": float(b.open), "high": float(b.high),
+                            "low": float(b.low), "close": float(b.close),
+                            "volume": float(b.volume_lots) * 100.0,
+                            "amount": round(float(b.amount) / 1e4, 2),
+                        })
+                    out[code] = bars
+                if log_fn:
+                    log_fn(f"拉取 eltdx 行情 {min(i + 100, len(codes))}/{len(codes)}")
+        finally:
+            client.close()
     return out
 
 
@@ -175,7 +208,7 @@ def universe_count() -> int:
 
 def _empty_plan(bm: str, last: str, eltdx_max: str | None, sym_count: int) -> dict:
     return {
-        "ok": True, "base_max_date": bm, "last_date": last, "eltdx_max_date": eltdx_max,
+        "ok": True, "base_max_date": bm, "last_date": last, "refresh_date": None, "eltdx_max_date": eltdx_max,
         "dates": [], "date_range": None, "symbol_count": 0, "universe_count": sym_count,
         "pending_cells": 0, "skipped_cells": 0, "items": list(ITEM_KEYS),
         "items_desc": {
@@ -207,11 +240,13 @@ def plan() -> dict:
         # 活跃标的探查在线交易日（000001/600519/000858 覆盖全部 A 股交易日，不停牌）
         probe = fetch_bars(["000001", "600519", "000858"], count=10)
         probe_max = max((b["dt"] for v in probe.values() for b in v), default=None)
-        if probe_max and probe_max <= floor:
+        # 第92轮：数据库当前最新日期（> 基线）必须同步刷新——未收盘更新后收盘数据会变化；
+        # 仅刷新这一个日期，历史日期不回写。
+        refresh_date = last if last and last > bm else None
+        new_dates = {b["dt"] for v in probe.values() for b in v if b["dt"] > floor}
+        if not new_dates and not refresh_date:
             return _empty_plan(bm, last, probe_max, sym_count=universe_count())
-        dates = sorted({b["dt"] for v in probe.values() for b in v if b["dt"] > floor})
-        if not dates:
-            return _empty_plan(bm, last, probe_max, sym_count=universe_count())
+        dates = sorted(new_dates | ({refresh_date} if refresh_date else set()))
         syms = universe()
         inc_bw = _existing_inc_keys("daily_bw.parquet")
         inc_fw = _existing_inc_keys("daily_fw.parquet")
@@ -222,6 +257,8 @@ def plan() -> dict:
         for sym, _ in syms:
             done = 0
             for d in dates:
+                if d == refresh_date:
+                    continue  # 刷新日无论是否已有都算待写
                 key = (sym, d)
                 if key in inc_bw and key in inc_fw and key in inc_lu:
                     done += 1
@@ -234,6 +271,7 @@ def plan() -> dict:
             "ok": True,
             "base_max_date": bm,
             "last_date": last,
+            "refresh_date": refresh_date,
             "eltdx_max_date": probe_max,
             "dates": dates,
             "date_range": (dates[0], dates[-1]) if dates else None,
@@ -255,8 +293,37 @@ def plan() -> dict:
         }
 
 
-def _write_inc(name: str, rows: list[dict], cols: list[str]) -> int:
-    """仅追加/补齐增量文件中缺失的 (symbol, dt)；已有日期不覆盖。"""
+def fetch_realtime_day(codes: list[str], dt: str, log_fn=None) -> dict[str, list[dict]]:
+    """按日期一次返回全市场当日 OHLC 快照（eltdx realtime_rank，约 10s）。
+
+    仅适用「当日」行情；历史日期 eltdx 无全市场按日接口，仍走 fetch_bars。
+    与 bars.get 不复权日线逐字段一致（volume_hand×100 股，amount/1e4 万元）。
+    """
+    import eltdx
+
+    client = eltdx.Client()
+    out: dict[str, list[dict]] = {}
+    try:
+        r = client.helpers.realtime_rank(category="沪深A股", count=10000)
+        want = set(codes)
+        for row in r.rows:
+            if row.full_code not in want or not row.last_price or row.raw is None:
+                continue
+            out[row.full_code] = [{
+                "dt": dt, "open": float(row.raw.open_price), "high": float(row.raw.high_price),
+                "low": float(row.raw.low_price), "close": float(row.last_price),
+                "volume": float(row.volume_hand) * 100.0,
+                "amount": round(float(row.amount) / 1e4, 2),
+            }]
+        if log_fn:
+            log_fn(f"按日期 {dt} 一次返回全市场快照 {len(out):,} 只")
+    finally:
+        client.close()
+    return out
+
+
+def _write_inc(name: str, rows: list[dict], cols: list[str], replace_dates: list[str] | None = None) -> int:
+    """仅追加/补齐增量文件中缺失的 (symbol, dt)；replace_dates 内日期先删旧行再写。"""
     import pandas as pd
 
     p = source_dir() / name
@@ -265,6 +332,8 @@ def _write_inc(name: str, rows: list[dict], cols: list[str]) -> int:
     df = pd.DataFrame(rows)[cols]
     if p.exists():
         old = duckdb.connect().execute(f"SELECT * FROM read_parquet('{q(p)}')").df()
+        if replace_dates:
+            old = old[~old["dt"].astype(str).str[:10].isin(replace_dates)]
         df = pd.concat([old, df], ignore_index=True)
     df = df.drop_duplicates(subset=["symbol", "dt"], keep="first").sort_values(["symbol", "dt"])
     tmp = p.with_suffix(".tmp.parquet")
@@ -273,8 +342,8 @@ def _write_inc(name: str, rows: list[dict], cols: list[str]) -> int:
     return len(df)
 
 
-def _write_inc_dates(name: str, rows: list[dict], keys: list[str]) -> int:
-    """按指定键（如 dt 或 dt,symbol）追加增量，不覆盖已有日期。"""
+def _write_inc_dates(name: str, rows: list[dict], keys: list[str], replace_dates: list[str] | None = None) -> int:
+    """按指定键（如 dt 或 dt,symbol）追加增量；replace_dates 内的日期先剔除旧行再写入。"""
     import pandas as pd
 
     if not rows:
@@ -283,6 +352,8 @@ def _write_inc_dates(name: str, rows: list[dict], keys: list[str]) -> int:
     df = pd.DataFrame(rows)
     if p.exists():
         old = duckdb.connect().execute(f"SELECT * FROM read_parquet('{q(p)}')").df()
+        if replace_dates:
+            old = old[~old["dt"].astype(str).str[:10].isin(replace_dates)]
         df = pd.concat([old, df], ignore_index=True)
     df = df.drop_duplicates(subset=keys, keep="first").sort_values(keys)
     tmp = p.with_suffix(".tmp.parquet")
@@ -291,11 +362,13 @@ def _write_inc_dates(name: str, rows: list[dict], keys: list[str]) -> int:
     return len(df)
 
 
-def backfill_pool_views(dates: list[str] | None = None, log_fn=log) -> dict:
+def backfill_pool_views(dates: list[str] | None = None, log_fn=log,
+                        replace_dates: list[str] | None = None) -> dict:
     """补齐股票池依赖的 daily_counts / day_hits 增量（仅按 max20_gt50 口径，与 build_data.py 一致）。"""
     inc = source_dir() / "daily_bw.parquet"
     if not inc.exists():
         return {"daily_counts": 0, "day_hits": 0}
+    rep = set(replace_dates or [])
     c = duckdb.connect()
     try:
         have = set(c.execute(
@@ -304,7 +377,7 @@ def backfill_pool_views(dates: list[str] | None = None, log_fn=log) -> dict:
         all_dates = {r[0] for r in c.execute(
             f"SELECT DISTINCT strftime(dt,'%Y-%m-%d') FROM read_parquet('{q(inc)}')"
         ).fetchall()}
-        todo = sorted((all_dates if dates is None else set(dates) & all_dates) - have)
+        todo = sorted(((all_dates if dates is None else set(dates) & all_dates) - have) | (rep & all_dates))
         if not todo:
             return {"daily_counts": 0, "day_hits": 0}
         din = ",".join("'" + d + "'" for d in todo)
@@ -312,8 +385,8 @@ def backfill_pool_views(dates: list[str] | None = None, log_fn=log) -> dict:
             WHERE strftime(dt,'%Y-%m-%d') IN ({din}) AND max20_gt50 GROUP BY dt ORDER BY dt""").df()
         dh = c.execute(f"""SELECT CAST(dt AS DATE) AS dt, symbol FROM read_parquet('{q(inc)}')
             WHERE strftime(dt,'%Y-%m-%d') IN ({din}) AND max20_gt50 ORDER BY dt, symbol""").df()
-        n_dc = _write_inc_dates("daily_counts.parquet", dc.to_dict("records"), ["dt"])
-        n_dh = _write_inc_dates("day_hits.parquet", dh.to_dict("records"), ["dt", "symbol"])
+        n_dc = _write_inc_dates("daily_counts.parquet", dc.to_dict("records"), ["dt"], replace_dates or None)
+        n_dh = _write_inc_dates("day_hits.parquet", dh.to_dict("records"), ["dt", "symbol"], replace_dates or None)
         log_fn(f"股票池依赖补齐：daily_counts={n_dc:,} day_hits={n_dh:,} 日期={todo}")
         return {"daily_counts": n_dc, "day_hits": n_dh}
     finally:
@@ -330,9 +403,25 @@ def apply(pl: dict | None = None, log_fn=log) -> dict:
 
     bm = pl["base_max_date"]
     syms = universe()
-    code_to_sym = {code: sym for sym, code in syms}
-    log_fn("开始拉取全市场 eltdx 行情…")
-    bars_by_code = fetch_bars([code for _, code in syms], count=25, log_fn=log_fn)
+    codes_all = [code for _, code in syms]
+    new_dates = set(pl["dates"])
+    refresh_date = pl.get("refresh_date")
+    today = date.today().isoformat()
+    # 第92轮：当日数据优先按日期一次取全市场快照（~10s，避免 3402 只逐只查询）；
+    # 历史日期 eltdx 无按日全市场 OHLC 接口，只取待补日期+1根的最小窗口。
+    hist_dates = [d for d in pl["dates"] if not (d == today and d == pl.get("eltdx_max_date"))]
+    bars_by_code: dict[str, list[dict]] = {}
+    if not hist_dates:
+        log_fn(f"按日期 {today} 一次获取全市场行情…")
+        bars_by_code = fetch_realtime_day(codes_all, today, log_fn=log_fn)
+    else:
+        log_fn("开始拉取全市场 eltdx 行情…")
+        bars_by_code = fetch_bars(codes_all, count=len(hist_dates) + 1, log_fn=log_fn, workers=4)
+        if today in new_dates and today == pl.get("eltdx_max_date"):
+            rt = fetch_realtime_day(codes_all, today, log_fn=log_fn)
+            for code, rows in rt.items():
+                exist = {b["dt"] for b in bars_by_code.get(code, [])}
+                bars_by_code.setdefault(code, []).extend(b for b in rows if b["dt"] not in exist)
     c0 = duckdb.connect()
     try:
         factors = _overlap_factors(c0, bm)
@@ -341,9 +430,8 @@ def apply(pl: dict | None = None, log_fn=log) -> dict:
     finally:
         c0.close()
 
-    # 1) 组装新增行（不复权 ua + 按 quantdb 因子折算的前/后复权）
-    new_bw, new_fw, new_ua, new_lu = [], [], [], []
-    new_dates = set(pl["dates"])
+    # 1) 组装新增行（不复权 ua + 按 quantdb 因子折算的前/后复权）；refresh_date 同样重新计算
+    new_bw, new_fw, new_ua = [], [], []
     for sym, code in syms:
         fac = factors.get(sym)
         if not fac:
@@ -372,30 +460,46 @@ def apply(pl: dict | None = None, log_fn=log) -> dict:
             f"{c} {'BIGINT' if c == 'free_shares' else 'VARCHAR'}" for c in stock_cols) + ")")
         con.executemany("INSERT INTO stocks VALUES (" + ",".join("?" for _ in stock_cols) + ")", stocks)
 
-        # 合并历史 + 新增（仅新增日期行参与输出，历史行用于滚动窗口）
+        # 合并基线 + 既有增量（排除待刷日期）+ 本次新增：保证 MA/fhsl/max20 等滚动窗口完整
         import pandas as pd
         bw_cols = ["symbol", "dt", "open", "high", "low", "close", "volume", "amount"]
+        dts_sql = ",".join("'" + d + "'" for d in new_dates)
+        inc_bw_p = q(source_dir() / "daily_bw.parquet")
+        inc_fw_p = q(source_dir() / "daily_fw.parquet")
         con.register("_new_bw", pd.DataFrame(new_bw, columns=bw_cols))
         con.execute(f"""CREATE OR REPLACE TABLE bw AS
             SELECT symbol, CAST(dt AS DATE) AS dt, "open", high, low, close, volume, amount
             FROM read_parquet('{q(DATA / 'daily_bw.parquet')}')
-            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount FROM _new_bw""")
+            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount
+            FROM _new_bw
+            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount
+            FROM read_parquet('{inc_bw_p}')
+            WHERE strftime(dt,'%Y-%m-%d') NOT IN ({dts_sql}) AND dt > CAST('{bm}' AS DATE)""")
 
         con.register("_new_fw", pd.DataFrame(new_fw, columns=bw_cols))
         con.execute(f"""CREATE OR REPLACE TABLE fw AS
             SELECT symbol, CAST(dt AS DATE) AS dt, "open", high, low, close, volume, amount
             FROM read_parquet('{q(DATA / 'daily_fw.parquet')}')
-            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount FROM _new_fw""")
+            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount
+            FROM _new_fw
+            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount
+            FROM read_parquet('{inc_fw_p}')
+            WHERE strftime(dt,'%Y-%m-%d') NOT IN ({dts_sql}) AND dt > CAST('{bm}' AS DATE)""")
 
         ua_cols = ["symbol", "dt", "open", "high", "low", "close", "volume", "amount"]
         con.register("_new_ua", pd.DataFrame(new_ua, columns=ua_cols))
+        con.register("_fac", pd.DataFrame([(s, f[0]) for s, f in factors.items()], columns=["symbol", "hfq"]))
         root = quantdb_root()
         ua_glob = str(root / r"1_kline_data\daily_unadjusted\dt=*\data.parquet")
         con.execute(f"""CREATE OR REPLACE TABLE ua AS
             SELECT symbol, CAST(time AS DATE) AS dt, "open", high, low, close, volume, amount
             FROM read_parquet('{q(ua_glob)}')
             WHERE CAST(time AS DATE) >= CAST('{bm}' AS DATE) - INTERVAL 10 DAY
-            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount FROM _new_ua""")
+            UNION ALL SELECT symbol, CAST(dt AS DATE), "open", high, low, close, volume, amount FROM _new_ua
+            UNION ALL SELECT b.symbol, CAST(b.dt AS DATE), b."open"/f.hfq, b.high/f.hfq,
+                             b.low/f.hfq, b.close/f.hfq, b.volume, b.amount
+            FROM read_parquet('{inc_bw_p}') b JOIN _fac f ON f.symbol = b.symbol
+            WHERE strftime(b.dt,'%Y-%m-%d') NOT IN ({dts_sql}) AND b.dt > CAST('{bm}' AS DATE)""")
 
         # 交易日历：既有日历 + 新增日期，pos 保持历史序号不变
         cal_file = str(root / r"2_base_sector\trading_calendar\trading_days.parquet")
@@ -498,13 +602,14 @@ def apply(pl: dict | None = None, log_fn=log) -> dict:
         inc_bw = _existing_inc_keys("daily_bw.parquet")
         inc_fw = _existing_inc_keys("daily_fw.parquet")
         inc_lu = _existing_inc_keys("limitup_days.parquet")
-        bw_rows = bw_rows[~bw_rows.apply(lambda r: (r["symbol"], str(r["dt"])[:10]) in inc_bw, axis=1)]
-        fw_rows = fw_rows[~fw_rows.apply(lambda r: (r["symbol"], str(r["dt"])[:10]) in inc_fw, axis=1)]
-        lu_rows = lu_rows[~lu_rows.apply(lambda r: (r["symbol"], str(r["dt"])[:10]) in inc_lu, axis=1)]
-        n_bw = _write_inc("daily_bw.parquet", bw_rows.to_dict("records"), bw_all_cols)
-        n_fw = _write_inc("daily_fw.parquet", fw_rows.to_dict("records"), fw_all_cols)
-        n_lu = _write_inc("limitup_days.parquet", lu_rows.to_dict("records"), ["symbol", "dt", "is_limitup"])
-        backfill_pool_views(pl["dates"], log_fn)
+        rep = [refresh_date] if refresh_date else None
+        bw_rows = bw_rows[~bw_rows.apply(lambda r: str(r["dt"])[:10] != refresh_date and (r["symbol"], str(r["dt"])[:10]) in inc_bw, axis=1)]
+        fw_rows = fw_rows[~fw_rows.apply(lambda r: str(r["dt"])[:10] != refresh_date and (r["symbol"], str(r["dt"])[:10]) in inc_fw, axis=1)]
+        lu_rows = lu_rows[~lu_rows.apply(lambda r: str(r["dt"])[:10] != refresh_date and (r["symbol"], str(r["dt"])[:10]) in inc_lu, axis=1)]
+        n_bw = _write_inc("daily_bw.parquet", bw_rows.to_dict("records"), bw_all_cols, replace_dates=rep)
+        n_fw = _write_inc("daily_fw.parquet", fw_rows.to_dict("records"), fw_all_cols, replace_dates=rep)
+        n_lu = _write_inc("limitup_days.parquet", lu_rows.to_dict("records"), ["symbol", "dt", "is_limitup"], replace_dates=rep)
+        backfill_pool_views(pl["dates"], log_fn, replace_dates=rep)
         all_dates = sorted(set(pl["dates"]) | set(eltdx_meta().get("dates", [])))
         result = {
             "ok": True, "skipped": False,
